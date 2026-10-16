@@ -1,0 +1,5 @@
+# Vite build cache
+.vite/
+
+# Editor settings
+.vscode/
