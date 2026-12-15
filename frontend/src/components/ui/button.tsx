@@ -8,7 +8,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        default:
+          "border-white/10 bg-gradient-to-b from-[#214266] to-[#132840] text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_10px_24px_-10px_rgba(14,36,56,0.55)] hover:from-[#274f78] hover:to-[#18304a] dark:from-[#e3c15c] dark:to-[#c9a227] dark:text-[#241c05] dark:hover:from-[#efcf77] dark:hover:to-[#d4af37]",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         secondary:
@@ -16,7 +17,7 @@ const buttonVariants = cva(
         ghost:
           "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
         destructive:
-          "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+          "border-white/10 bg-gradient-to-b from-[#e05555] to-[#b32b2b] text-white shadow-[0_10px_24px_-12px_rgba(179,43,43,0.6)] hover:from-[#e86060] hover:to-[#c03030]",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {

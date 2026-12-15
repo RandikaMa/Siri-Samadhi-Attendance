@@ -3,3 +3,6 @@
 
 # Editor settings
 .vscode/
+
+# Frontend environment files
+frontend/.env
