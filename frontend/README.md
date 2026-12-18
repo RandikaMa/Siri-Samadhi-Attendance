@@ -1,32 +1,65 @@
-# React + TypeScript + Vite
+# Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite frontend for the Student Management System.
+Styling uses Tailwind CSS 4 with shadcn/ui (Radix) components in
+`src/components/ui/`.
 
-Currently, two official plugins are available:
+## Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+cp .env.example .env
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Copy `.env.example` to `.env` and set `VITE_API_URL` to the backend base
+URL (default `http://localhost:8000`, no trailing slash). The value is
+read at build/dev-server start; restart after changing it. For
+production builds (`npm run build`) it is baked into the bundle, so set
+it before building.
+
+## Scripts
+
+| Command           | Purpose                                             |
+|-------------------|-----------------------------------------------------|
+| `npm run dev`     | Start the Vite dev server with HMR                  |
+| `npm run build`   | Type-check (`tsc -b`) and build for production      |
+| `npm run preview` | Serve the production build locally                  |
+| `npm run lint`    | Run oxlint                                          |
+
+There is currently no frontend test runner configured.
+
+## Routes
+
+| Path              | Page                              | Access        |
+|-------------------|-----------------------------------|---------------|
+| `/`               | Login                             | Guest only    |
+| `/dashboard`      | Dashboard (totals, recent)        | Authenticated |
+| `/students`       | Student list (search/filter/page) | Authenticated |
+| `/students/new`   | Register a student                | Authenticated |
+| `/students/:id`   | Student details                   | Authenticated |
+| `/students/:id/edit` | Edit student                   | Authenticated |
+| `/attendance`, `/settings`, `/help` | Coming-soon placeholders | Authenticated |
+
+Unknown paths redirect to `/` (guests) or `/dashboard` (signed-in users).
+
+## Authentication notes
+
+- The session uses the httpOnly cookie set by the backend; the raw token
+  is never stored in `localStorage`. Only the token expiry timestamp is
+  kept (key `auth_expires_at`) to schedule automatic sign-out.
+- Any `401` response from the API (except a failed login attempt) ends
+  the local session via the axios interceptor in `src/api.ts`.
+- Delete buttons and the duplicate-override action are shown only to
+  `admin` users; the backend enforces the same rules independently.
+
+## Structure
+
+- `src/api.ts` — axios client (`withCredentials`), typed API functions,
+  and `parseApiError` for consistent error messages.
+- `src/context/` — `AuthProvider` and `useAuth` hook.
+- `src/components/` — layout, route guards, error boundary, student
+  form/import dialog, and shadcn `ui/` primitives.
+- `src/pages/` — route pages; student pages are lazy-loaded.
+- `src/hooks/use-student.ts` — loads one student with abort/stale guards.
+- `src/lib/format.ts` — date/avatar formatting helpers.

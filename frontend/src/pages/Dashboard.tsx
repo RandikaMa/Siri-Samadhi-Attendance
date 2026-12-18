@@ -14,7 +14,7 @@ import {
 
 import { useAuth } from "@/context/auth-context";
 import { getStudentSummary, parseApiError, type StudentSummary } from "@/api";
-import heroImage from "@/assets/bg.png";
+import heroImage from "@/assets/bg.jpg";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { StudentAvatar } from "@/components/StudentAvatar";
 import { Badge } from "@/components/ui/badge";

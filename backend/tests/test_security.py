@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 from security import (
     JWT_ALGORITHM,
     JWT_SECRET,
+    _is_placeholder_secret,
     create_access_token,
     decode_access_token,
     verify_password,
@@ -44,6 +45,26 @@ class TokenTests(unittest.TestCase):
         )
         with self.assertRaises(HTTPException):
             decode_access_token(no_expiry)
+
+
+class PlaceholderSecretTests(unittest.TestCase):
+    def test_example_secret_is_detected(self):
+        self.assertTrue(
+            _is_placeholder_secret(
+                "change-me-to-a-long-random-string-at-least-32-characters"
+            )
+        )
+
+    def test_obvious_placeholders_are_detected(self):
+        self.assertTrue(_is_placeholder_secret("ChangeMe1234567890"))
+        self.assertTrue(_is_placeholder_secret("your-secret-here-please"))
+
+    def test_random_secret_is_not_flagged(self):
+        self.assertFalse(
+            _is_placeholder_secret(
+                "x9f2Kq7pL4mZ8vN1bR6tY3wS5dH0jF2gA8kM4pQ7rT1yU6iO9eW3zX"
+            )
+        )
 
 
 class PasswordVerificationTests(unittest.TestCase):

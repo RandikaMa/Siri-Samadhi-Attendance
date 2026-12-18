@@ -22,6 +22,31 @@ JWT_SECRET = os.getenv("JWT_SECRET")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 _ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
+# The example secret in .env.example is public knowledge; deploying with it
+# would let anyone forge tokens. Reject it (and obvious placeholders) at
+# startup instead of silently accepting a known secret.
+_PLACEHOLDER_SECRETS = {
+    "change-me-to-a-long-random-string-at-least-32-characters",
+}
+_PLACEHOLDER_MARKERS = (
+    "change-me",
+    "change_me",
+    "changeme",
+    "your-secret",
+    "your_secret",
+    "example-secret",
+    "example_secret",
+    "replace-me",
+    "replace_with",
+)
+
+
+def _is_placeholder_secret(value: str) -> bool:
+    lowered = value.strip().lower()
+    if lowered in _PLACEHOLDER_SECRETS:
+        return True
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
 if not JWT_SECRET:
     raise RuntimeError("JWT_SECRET is not set (check backend/.env)")
 
@@ -29,6 +54,12 @@ if JWT_ALGORITHM not in _ALLOWED_JWT_ALGORITHMS:
     raise RuntimeError(
         f"Unsupported JWT_ALGORITHM {JWT_ALGORITHM!r}. "
         f"Use one of: {', '.join(sorted(_ALLOWED_JWT_ALGORITHMS))}."
+    )
+
+if _is_placeholder_secret(JWT_SECRET):
+    raise RuntimeError(
+        "JWT_SECRET looks like a placeholder (e.g. from .env.example). "
+        "Generate a strong random secret; see backend/README.md."
     )
 
 if len(JWT_SECRET) < 32:

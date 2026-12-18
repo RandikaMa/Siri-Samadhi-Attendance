@@ -26,6 +26,7 @@ JWT_ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 # Optional: ALLOW_REGISTRATION=false   (default)
 # Optional: COOKIE_SECURE=true          (set when serving over HTTPS)
+# Optional: ENABLE_API_DOCS=false       (set in production)
 ```
 
 Generate a strong `JWT_SECRET` with:
@@ -62,6 +63,11 @@ it is intentionally not called at application startup.
 cd backend
 ./venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
 ```
+
+Run a single worker/process: the login rate limiter and the
+registration lock are in-memory and per-process, so multiple workers
+would weaken both. `GET /health` returns `503` when the database is
+unreachable (use it as a readiness probe).
 
 ## Accounts and roles
 
@@ -104,6 +110,7 @@ several full list queries.
 | `COOKIE_SECURE` | `false` | Mark the auth cookie `Secure` (HTTPS) |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated allowed browser origins |
 | `TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` (only behind a proxy you control) |
+| `ENABLE_API_DOCS` | `true` | Set `false` in production to disable `/docs`, `/redoc`, `/openapi.json` |
 
 ## Tests
 
@@ -163,4 +170,7 @@ duplicates unless `allow_duplicates=true`.
   entries without echoing submitted values (such as passwords).
 - Bulk import caps uploads at 5 MB, rows at 1000, and guards `.xlsx` archives
   against excessive decompression.
+- Placeholder `JWT_SECRET` values copied from `.env.example` are rejected
+  at startup. Set `ENABLE_API_DOCS=false` in production to hide the API
+  docs/schema endpoints.
 

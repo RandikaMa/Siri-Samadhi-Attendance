@@ -65,6 +65,14 @@ TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in {
     "yes",
 }
 
+# Set ENABLE_API_DOCS=false in production to disable /docs, /redoc and
+# /openapi.json. Enabled by default so local Swagger UI keeps working.
+ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
 # Comma-separated list of browser origins allowed to call the API.
 CORS_ORIGINS = [
     origin.strip()
@@ -163,7 +171,10 @@ def _origin_allowed(request: Request, origin: str) -> bool:
 app = FastAPI(
     title="Attendance System",
     description="Simple attendance",
-    version="1.0.0"
+    version="1.0.0",
+    docs_url="/docs" if ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
 )
 
 
@@ -276,7 +287,16 @@ def home():
 
 
 @app.get("/health")
-def health():
+def health(db: Session = Depends(get_db)):
+    """Readiness probe: also verify the database is reachable."""
+    try:
+        db.execute(select(1))
+    except Exception:
+        logger.exception("Health check database probe failed")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "degraded"},
+        )
     return {"status": "ok"}
 
 

@@ -1,16 +1,25 @@
 [project]
 name = "backend"
 version = "0.1.0"
-description = "Add your description here"
+description = "FastAPI backend for the Student Management System (loose modules run from this directory with uvicorn)"
 readme = "README.md"
 requires-python = ">=3.12"
+# Mirrors requirements.txt (the canonical pip install list).
 dependencies = [
-    "fastapi[standard]>=0.142.2",
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.4",
+    "SQLAlchemy==2.0.52",
+    "PyMySQL==1.2.3",
+    "alembic==1.20.1",
+    "pydantic[email]==2.13.5",
+    "python-dotenv==1.2.3",
+    "PyJWT==2.15.1",
+    "pwdlib[argon2]==0.3.1",
+    "python-multipart==0.0.33",
+    "openpyxl==3.1.5",
 ]
 
-[project.scripts]
-backend = "backend:main"
-
-[build-system]
-requires = ["uv_build>=0.12.23,<0.13.0"]
-build-backend = "uv_build"
+# The app is run as loose top-level modules (main:app), not as an
+# installed package, so `uv sync` should only install dependencies.
+[tool.uv]
+package = false

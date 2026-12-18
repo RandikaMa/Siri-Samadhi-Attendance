@@ -4,5 +4,7 @@
 # Editor settings
 .vscode/
 
-# Frontend environment files
-frontend/.env
+# Environment files (never commit secrets; .env.example templates are allowed)
+.env
+.env.*
+!.env.example
