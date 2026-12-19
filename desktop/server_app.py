@@ -15,7 +15,9 @@ import os
 import secrets
 import json
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -462,17 +464,108 @@ def _open_dashboard_when_ready(port: int, stop: threading.Event, timeout: float 
         stop.wait(0.4)
 
 
+def _wait_for_health(port: int, timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _server_is_healthy(port, timeout=1.0):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def _is_admin() -> bool:
+    """True when the current Windows process is elevated."""
+    if not is_windows():
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _start_scheduled_task(task_name: str = "SiriSamadhiServer") -> bool:
+    """Ask Windows Task Scheduler to start the installed server task.
+
+    The scheduled task runs as SYSTEM, so it can always write to the
+    installer-created ProgramData directory. A normal user opening the Start
+    Menu shortcut should wake the task instead of trying to start the server
+    in their own (possibly unprivileged) session.
+    """
+    if not is_windows():
+        return False
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(
+            ["schtasks.exe", "/Run", "/TN", task_name],
+            capture_output=True,
+            timeout=15,
+            creationflags=creationflags,
+            check=False,
+        )
+        return result.returncode == 0
+    except Exception:
+        logger.exception("Could not start the scheduled server task")
+        return False
+
+
+def _relaunch_elevated(config_path: Path) -> bool:
+    """Relaunch this server launcher via UAC when ProgramData is read-only."""
+    if not is_windows():
+        return False
+    try:
+        import ctypes
+
+        if getattr(sys, "frozen", False):
+            executable = sys.executable
+            params = f'--config "{config_path}"'
+            workdir = str(Path(sys.executable).resolve().parent)
+        else:
+            executable = sys.executable
+            params = f'-m desktop.server_app --config "{config_path}"'
+            workdir = str(Path(__file__).resolve().parent.parent)
+        shell32 = ctypes.windll.shell32
+        shell32.ShellExecuteW.restype = ctypes.c_void_p
+        result = shell32.ShellExecuteW(
+            None, "runas", executable, params, workdir, 1
+        )
+        return bool(result) and int(result) > 32
+    except Exception:
+        logger.exception("Could not relaunch server with administrator rights")
+        return False
+
+
+def _directory_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        fd, probe = tempfile.mkstemp(prefix=".siri-write-test-", dir=str(path))
+        os.close(fd)
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def _can_run_server(
+    config_path: Path, config: dict[str, Any], needs_config_write: bool
+) -> bool:
+    if needs_config_write and not _directory_writable(config_path.parent):
+        return False
+    return _directory_writable(resolve_data_dir(config, config_path))
+
+
 def run_server(config_path: Path) -> int:
-    if not config_path.is_file():
+    config_exists = config_path.is_file()
+    if config_exists:
+        config = load_server_config(config_path)
+    else:
         # Fresh manual launch: create defaults and an initial admin.
         config = default_config()
         config["jwt_secret"] = secrets.token_urlsafe(64)
-        write_json_atomic(config_path, config)
-    else:
-        config = load_server_config(config_path)
-    if not config.get("jwt_secret"):
-        config["jwt_secret"] = secrets.token_urlsafe(64)
-        write_json_atomic(config_path, config)
 
     port = int(config.get("port", 8000))
     interactive = _is_interactive_windows_session()
@@ -483,19 +576,56 @@ def run_server(config_path: Path) -> int:
         _open_dashboard(port)
         return 0
 
+    # Prefer waking the SYSTEM scheduled task; this works even for a standard
+    # user who cannot write to C:\ProgramData\SiriSamadhi\server.
+    if interactive and _start_scheduled_task():
+        if _wait_for_health(port, timeout=15.0):
+            logger.info("Scheduled server task started; opening the dashboard")
+            _open_dashboard(port)
+            return 0
+
+    needs_config_write = (not config_exists) or (not config.get("jwt_secret"))
+    if (
+        interactive
+        and is_windows()
+        and not _can_run_server(config_path, config, needs_config_write)
+        and not _is_admin()
+    ):
+        if _relaunch_elevated(config_path):
+            return 0
+        raise RuntimeError(
+            "Administrator permission is required to start the office server.\n\n"
+            "Start the 'SiriSamadhiServer' task in Windows Task Scheduler, or "
+            "right-click 'Siri Samadhi Server' and choose 'Run as administrator'."
+        )
+
+    if not config_exists:
+        write_json_atomic(config_path, config)
+    elif not config.get("jwt_secret"):
+        config["jwt_secret"] = secrets.token_urlsafe(64)
+        write_json_atomic(config_path, config)
+
     data_dir = resolve_data_dir(config, config_path)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    _configure_logging(data_dir)
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        _configure_logging(data_dir)
+    except OSError as exc:
+        if interactive:
+            raise RuntimeError(
+                "Could not write the server data folder:\n"
+                f"{data_dir}\n\n{exc}\n\n"
+                "Start the 'SiriSamadhiServer' task in Windows Task Scheduler, "
+                "or run the server as administrator."
+            ) from exc
+        return 1
+
     instance = SingleInstance()
     if not instance.acquire():
         logger.info("Server is already running; exiting duplicate launch")
         if interactive:
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if _server_is_healthy(port, timeout=1.0):
-                    _open_dashboard(port)
-                    return 0
-                time.sleep(0.4)
+            if _wait_for_health(port, timeout=15.0):
+                _open_dashboard(port)
+                return 0
             _show_message(
                 APP_TITLE,
                 "The server is already starting.\n\n"
@@ -503,8 +633,15 @@ def run_server(config_path: Path) -> int:
             )
         return 0
     try:
+        before_config = dict(config)
         apply_config_to_env(config, config_path)
-        write_json_atomic(config_path, config)
+        if config != before_config:
+            try:
+                write_json_atomic(config_path, config)
+            except OSError:
+                # The in-memory config is sufficient to run; only persist the
+                # derived data_dir when the location is writable.
+                logger.warning("Could not update server config file", exc_info=True)
         ensure_database_and_admin(config, config_path)
         _ensure_backend_path()
         import uvicorn

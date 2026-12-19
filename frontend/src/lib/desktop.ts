@@ -14,6 +14,21 @@ const initialDesktopMarker =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("desktop") === "1";
 
+const initialSetupUrl = (() => {
+  if (typeof window === "undefined") return null;
+  const value = new URLSearchParams(window.location.search).get("setup");
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+})();
+
 function desktopApi(): PywebviewApi | undefined {
   if (typeof window === "undefined") return undefined;
   return (window as PywebviewWindow).pywebview?.api;
@@ -21,7 +36,11 @@ function desktopApi(): PywebviewApi | undefined {
 
 export function isDesktopClient(): boolean {
   if (typeof window === "undefined") return false;
-  return initialDesktopMarker || Boolean(desktopApi()?.change_server);
+  return (
+    initialDesktopMarker ||
+    Boolean(initialSetupUrl) ||
+    Boolean(desktopApi()?.change_server)
+  );
 }
 
 function waitForDesktopApi(timeoutMs = 5000): Promise<PywebviewApi | undefined> {
@@ -64,6 +83,12 @@ function waitForDesktopApi(timeoutMs = 5000): Promise<PywebviewApi | undefined> 
 }
 
 export async function changeDesktopServer(): Promise<boolean> {
+  // Prefer direct navigation to the local setup page: it works regardless of
+  // whether the WebView has injected the pywebview JS bridge.
+  if (initialSetupUrl) {
+    window.location.assign(initialSetupUrl);
+    return true;
+  }
   const bridge = await waitForDesktopApi();
   if (!bridge?.change_server) return false;
   try {

@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 
 APP_NAME = "SiriSamadhi"
@@ -162,12 +162,17 @@ def get_client_server_url(config_path: Path | None = None) -> str | None:
         return None
 
 
-def client_app_url(server_url: str) -> str:
+def client_app_url(server_url: str, setup_url: str | None = None) -> str:
     """Return the app entry URL with a cache-busting version marker.
 
     WebView2 keeps a persistent profile between launches and can otherwise
     reuse an old cached SPA shell after the office server is upgraded. The
     ``desktop=1`` marker lets the web UI show the native "Change server"
-    action only inside the desktop client.
+    action only inside the desktop client. When ``setup_url`` is supplied the
+    UI can navigate straight to the local setup page without depending on the
+    WebView JavaScript bridge.
     """
-    return f"{normalize_server_url(server_url)}/?v={APP_VERSION}&desktop=1"
+    url = f"{normalize_server_url(server_url)}/?v={APP_VERSION}&desktop=1"
+    if setup_url:
+        url += f"&setup={quote(setup_url, safe='')}"
+    return url

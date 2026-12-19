@@ -51,6 +51,13 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
             desktop_config.client_app_url("http://office-pc:8000/"),
             f"http://office-pc:8000/?v={desktop_config.APP_VERSION}&desktop=1",
         )
+        self.assertEqual(
+            desktop_config.client_app_url(
+                "http://office-pc:8000/", "http://127.0.0.1:9999/setup"
+            ),
+            f"http://office-pc:8000/?v={desktop_config.APP_VERSION}&desktop=1"
+            "&setup=http%3A%2F%2F127.0.0.1%3A9999%2Fsetup",
+        )
         for bad in ("", "ftp://server", "http://", "http://host:99999", "http://host/page"):
             with self.assertRaises(ValueError, msg=bad):
                 desktop_config.normalize_server_url(bad)
@@ -138,7 +145,9 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
                     opener = urllib.request.build_opener(NoRedirect)
                     with self.assertRaises(urllib.error.HTTPError) as redirect:
                         opener.open(healthy)
-                    app_url = desktop_config.client_app_url(target)
+                    app_url = desktop_config.client_app_url(
+                        target, server.local_url + "setup"
+                    )
                     self.assertEqual(redirect.exception.code, 302)
                     self.assertEqual(redirect.exception.headers["Location"], app_url)
                     self.assertEqual(
@@ -171,8 +180,12 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
                 shell._window = window
                 self.assertTrue(desktop_client.ClientApi(shell).change_server())
                 self.assertEqual(shell.setup_server.get_mode(), "setup")
-                self.assertEqual(window.loaded, [shell.setup_server.local_url])
-                page = urllib.request.urlopen(shell.setup_server.local_url).read().decode()
+                self.assertEqual(
+                    window.loaded, [shell.setup_server.local_url + "setup"]
+                )
+                page = urllib.request.urlopen(
+                    shell.setup_server.local_url + "setup"
+                ).read().decode()
                 self.assertIn("Connect to your office server", page)
                 self.assertIn("http://127.0.0.1:1", page)
                 self.assertIn("Cancel", page)
@@ -305,6 +318,72 @@ class ServerLauncherTests(unittest.TestCase):
         finally:
             health.shutdown()
             health.server_close()
+
+    def test_interactive_launch_starts_scheduled_task(self):
+        with tempfile.TemporaryDirectory() as td:
+            config_path = Path(td) / "config.json"
+            config_path.write_text(
+                json.dumps({"port": 8123, "jwt_secret": "x" * 64}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                server_app, "_is_interactive_windows_session", return_value=True
+            ), mock.patch.object(
+                server_app, "_server_is_healthy", return_value=False
+            ), mock.patch.object(
+                server_app, "_start_scheduled_task", return_value=True
+            ) as start_task, mock.patch.object(
+                server_app, "_wait_for_health", return_value=True
+            ), mock.patch.object(
+                server_app, "_open_dashboard"
+            ) as open_dashboard:
+                self.assertEqual(server_app.run_server(config_path), 0)
+            start_task.assert_called_once()
+            open_dashboard.assert_called_once_with(8123)
+
+    def test_interactive_launch_elevates_when_data_dir_is_read_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            config_path = Path(td) / "config.json"
+            config_path.write_text(
+                json.dumps({"port": 8123, "jwt_secret": "x" * 64}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                server_app, "_is_interactive_windows_session", return_value=True
+            ), mock.patch.object(
+                server_app, "_server_is_healthy", return_value=False
+            ), mock.patch.object(
+                server_app, "_start_scheduled_task", return_value=False
+            ), mock.patch.object(
+                server_app, "is_windows", return_value=True
+            ), mock.patch.object(
+                server_app, "_can_run_server", return_value=False
+            ), mock.patch.object(
+                server_app, "_is_admin", return_value=False
+            ), mock.patch.object(
+                server_app, "_relaunch_elevated", return_value=True
+            ) as relaunch:
+                self.assertEqual(server_app.run_server(config_path), 0)
+            relaunch.assert_called_once_with(config_path)
+
+            with mock.patch.object(
+                server_app, "_is_interactive_windows_session", return_value=True
+            ), mock.patch.object(
+                server_app, "_server_is_healthy", return_value=False
+            ), mock.patch.object(
+                server_app, "_start_scheduled_task", return_value=False
+            ), mock.patch.object(
+                server_app, "is_windows", return_value=True
+            ), mock.patch.object(
+                server_app, "_can_run_server", return_value=False
+            ), mock.patch.object(
+                server_app, "_is_admin", return_value=False
+            ), mock.patch.object(
+                server_app, "_relaunch_elevated", return_value=False
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    server_app.run_server(config_path)
+            self.assertIn("Administrator permission", str(ctx.exception))
 
     def test_configure_launch_and_fresh_default_admin(self):
         with tempfile.TemporaryDirectory(prefix="siri-launcher-") as td:

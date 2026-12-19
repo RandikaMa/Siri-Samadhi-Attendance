@@ -106,6 +106,13 @@ class ClientShell:
         self._stop = threading.Event()
         self._lock = threading.Lock()
 
+    def setup_page_url(self) -> str:
+        """Local setup page URL that always opens the address form."""
+        return f"{self.setup_server.local_url}setup"
+
+    def _client_app_url(self, server_url: str) -> str:
+        return client_app_url(server_url, self.setup_page_url())
+
     def begin_server_change(self) -> bool:
         """Switch the native window to the local office-server setup page."""
         server_url = get_client_server_url(self.config_path) or ""
@@ -116,7 +123,7 @@ class ClientShell:
         if window is None:
             return False
         try:
-            window.load_url(self.setup_server.local_url)
+            window.load_url(self.setup_page_url())
             return True
         except Exception:
             logger.exception("Could not open the office server setup page")
@@ -139,7 +146,7 @@ class ClientShell:
         mode, server_url = self.initial_state()
         self._apply_mode(mode, server_url, window=None)
         target = (
-            client_app_url(server_url)
+            self._client_app_url(server_url)
             if mode == "online" and server_url
             else self.setup_server.local_url
         )
@@ -169,7 +176,7 @@ class ClientShell:
                 current_url = ""
             if not _url_on_server(current_url, server_url):
                 try:
-                    window.load_url(client_app_url(server_url))
+                    window.load_url(self._client_app_url(server_url))
                 except Exception:
                     logger.exception("Could not load office server URL")
 

@@ -113,9 +113,11 @@ Actions:
   `logs\server.log`.
 - Opening **Siri Samadhi Server** from the Start Menu while the server is
   already running opens the dashboard at `http://localhost:<port>` in the
-  default browser. If the server is not running, the shortcut starts it and
-  opens the dashboard once it is ready. If startup fails, a dialog shows the
-  path to `logs\server.log`.
+  default browser. If the server is not running, the shortcut starts the
+  `SiriSamadhiServer` scheduled task (running as `SYSTEM`) and opens the
+  dashboard once it is ready. If the task cannot be started by a standard
+  user, Windows prompts for administrator permission (UAC). If startup fails,
+  a dialog shows the path to `logs\server.log`.
 
 Silent install examples:
 

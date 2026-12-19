@@ -296,7 +296,7 @@ class SetupServer:
                     if url:
                         outer.set_state("retry", url)
                         if probe_server_health(url):
-                            self._redirect(client_app_url(url))
+                            self._redirect(client_app_url(url, outer.local_url + "setup"))
                         else:
                             self._redirect("/")
                     else:
@@ -305,7 +305,7 @@ class SetupServer:
                 if parsed.path == "/check":
                     url = outer.current_url()
                     if url and probe_server_health(url):
-                        self._redirect(client_app_url(url))
+                        self._redirect(client_app_url(url, outer.local_url + "setup"))
                     else:
                         outer.set_state(
                             "retry",
@@ -352,7 +352,7 @@ class SetupServer:
                     return
                 outer.set_state("retry", normalized)
                 if probe_server_health(normalized):
-                    self._redirect(client_app_url(normalized))
+                    self._redirect(client_app_url(normalized, outer.local_url + "setup"))
                 else:
                     self._send_html(_render_unreachable(normalized))
 
