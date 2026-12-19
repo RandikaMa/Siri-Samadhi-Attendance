@@ -172,13 +172,12 @@ begin
     True,
     False
   );
-  RolePage.Add('Office server (local school office)', True);
-  RolePage.Add('Central sync server (online hub)', False);
+  RolePage.Add('Office server (local school office)');
+  RolePage.Add('Central sync server (online hub)');
   if Lowercase(ExpandConstant('{param:ROLE|office}')) = 'central' then
-  begin
-    RolePage.Values[0] := False;
-    RolePage.Values[1] := True;
-  end;
+    RolePage.SelectedValueIndex := 1
+  else
+    RolePage.SelectedValueIndex := 0;
 
   ConnPage := CreateInputQueryPage(
     RolePage.ID,
