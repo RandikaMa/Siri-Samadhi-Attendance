@@ -244,6 +244,7 @@ def _run_window(shell: ClientShell, mode: str, target_url: str, debug: bool) -> 
     window = webview.create_window(
         APP_TITLE,
         target_url,
+        js_api=ClientApi(shell),
         width=1280,
         height=820,
         min_size=(960, 640),
@@ -255,7 +256,6 @@ def _run_window(shell: ClientShell, mode: str, target_url: str, debug: bool) -> 
     start_kwargs: dict = {
         "private_mode": False,
         "storage_path": str(client_storage_dir()),
-        "js_api": ClientApi(shell),
         "func": shell.monitor,
         "args": (window,),
     }

@@ -179,6 +179,48 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
             finally:
                 shell.setup_server.stop()
 
+    def test_client_window_passes_js_api_to_create_window(self):
+        class FakeWebview:
+            settings: dict = {}
+
+            def __init__(self):
+                self.create_args = None
+                self.create_kwargs: dict = {}
+                self.start_kwargs: dict = {}
+
+            def create_window(self, *args, **kwargs):
+                self.create_args = args
+                self.create_kwargs = kwargs
+                return object()
+
+            def start(self, **kwargs):
+                self.start_kwargs = kwargs
+
+        fake = FakeWebview()
+
+        class FakeShell:
+            _window = None
+            _online = False
+
+            def monitor(self, window):
+                return None
+
+            def stop(self):
+                return None
+
+        shell = FakeShell()
+        with mock.patch.dict(sys.modules, {"webview": fake}):
+            self.assertEqual(
+                desktop_client._run_window(
+                    shell, "online", "http://office-pc:8000/", False
+                ),
+                0,
+            )
+        self.assertIn("js_api", fake.create_kwargs)
+        self.assertIsInstance(fake.create_kwargs["js_api"], desktop_client.ClientApi)
+        self.assertNotIn("js_api", fake.start_kwargs)
+        self.assertTrue(fake.settings.get("ALLOW_DOWNLOADS"))
+
     def test_client_configure_cli(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"
