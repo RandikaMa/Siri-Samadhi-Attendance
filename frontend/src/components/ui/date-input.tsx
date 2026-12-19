@@ -40,10 +40,10 @@ function parseDateValue(
 }
 
 const navButtonClass =
-  "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+  "inline-flex size-8 items-center justify-center rounded-md text-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
 
 const selectClass =
-  "h-8 rounded-md border border-input bg-transparent px-1.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+  "h-8 rounded-md border border-input bg-popover px-1.5 text-sm text-popover-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
 
 type DateInputProps = Omit<
   React.ComponentProps<typeof Input>,
@@ -158,9 +158,9 @@ function DateInput({
             aria-label="Open calendar"
             title="Open calendar"
             disabled={disabled}
-            className="absolute top-1/2 right-1 inline-flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+            className="absolute top-1/2 right-1 z-10 inline-flex size-8 -translate-y-1/2 items-center justify-center rounded-md border border-input bg-card text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
           >
-            <CalendarDays className="size-4" />
+            <CalendarDays className="size-4" aria-hidden="true" />
           </button>
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
