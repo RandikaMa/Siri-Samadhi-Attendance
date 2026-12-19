@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { cn } from "cn"
 import {
   Sidebar,
@@ -13,6 +14,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom"
 import { useAuth } from "@/context/auth-context"
 import { useSystemStatus } from "@/hooks/use-system-status"
+import { changeDesktopServer, useDesktopClient } from "@/lib/desktop"
 import { getSyncPresentation, TONE_DOT_CLASS } from "@/lib/system-status"
 import {
   LayoutDashboard,
@@ -22,6 +24,7 @@ import {
   LogOut,
   Activity,
   LifeBuoy,
+  Server,
   ShieldCheck,
 } from "lucide-react"
 
@@ -49,6 +52,8 @@ export function AppSidebar() {
   const navigate = useNavigate()
   const location = useLocation()
   const activePath = location.pathname
+  const isDesktop = useDesktopClient()
+  const [changingServer, setChangingServer] = useState(false)
   const {
     status: systemStatus,
     error: systemError,
@@ -68,6 +73,17 @@ export function AppSidebar() {
 
   function handleLogout() {
     authLogout()
+  }
+
+  async function handleChangeServer() {
+    setChangingServer(true)
+    const changed = await changeDesktopServer()
+    if (!changed) {
+      setChangingServer(false)
+      window.alert(
+        "Could not open the server settings. Close and reopen the app, then try again."
+      )
+    }
   }
 
   return (
@@ -207,9 +223,23 @@ export function AppSidebar() {
               </p>
             </div>
           </div>
+          {isDesktop && (
+            <button
+              type="button"
+              onClick={handleChangeServer}
+              disabled={changingServer}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-white/70 transition-all duration-200 hover:border-[#c9a227]/40 hover:bg-[#c9a227]/10 hover:text-[#e3c15c] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Server className="size-3.5" />
+              {changingServer ? "Opening server settings…" : "Change server"}
+            </button>
+          )}
           <button
             onClick={handleLogout}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-white/70 transition-all duration-200 hover:border-[#c9a227]/40 hover:bg-[#c9a227]/10 hover:text-[#e3c15c]"
+            className={cn(
+              "flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-white/70 transition-all duration-200 hover:border-[#c9a227]/40 hover:bg-[#c9a227]/10 hover:text-[#e3c15c]",
+              isDesktop ? "mt-2" : "mt-3"
+            )}
           >
             <LogOut className="size-3.5" />
             Sign out

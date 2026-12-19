@@ -16,11 +16,17 @@ import secrets
 import json
 import socket
 import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from desktop.config import (
+    APP_TITLE,
     APP_VERSION,
     app_resource_dir,
     is_windows,
@@ -388,6 +394,74 @@ def configure(args, config_path: Path) -> int:
     return 0
 
 
+def _is_interactive_windows_session() -> bool:
+    """True when launched by a signed-in user rather than Task Scheduler/SYSTEM."""
+    if not is_windows():
+        return False
+    try:
+        import ctypes
+
+        session_id = ctypes.c_ulong()
+        kernel32 = ctypes.windll.kernel32
+        if not kernel32.ProcessIdToSessionId(
+            kernel32.GetCurrentProcessId(), ctypes.byref(session_id)
+        ):
+            return False
+        return session_id.value != 0
+    except Exception:
+        # Fall back to the environment when the API is unavailable.
+        return bool(os.environ.get("SESSIONNAME"))
+
+
+def _show_message(title: str, text: str, *, error: bool = False) -> None:
+    """Show a native Windows dialog for interactive launches only."""
+    if not _is_interactive_windows_session():
+        return
+    try:
+        import ctypes
+
+        flags = 0x10 if error else 0x40  # MB_ICONERROR / MB_ICONINFORMATION
+        ctypes.windll.user32.MessageBoxW(None, text, title, flags)
+    except Exception:
+        logger.exception("Could not show Windows message dialog")
+
+
+def _server_health_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}/health"
+
+
+def _server_is_healthy(port: int, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(_server_health_url(port), timeout=timeout) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def _open_dashboard(port: int) -> None:
+    url = f"http://localhost:{port}/"
+    try:
+        opened = webbrowser.open(url)
+    except Exception:
+        logger.exception("Could not open the default browser")
+        opened = False
+    if not opened:
+        _show_message(
+            APP_TITLE,
+            "The server is running.\n\nOpen this address in your web browser:\n"
+            f"{url}",
+        )
+
+
+def _open_dashboard_when_ready(port: int, stop: threading.Event, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not stop.is_set() and time.monotonic() < deadline:
+        if _server_is_healthy(port, timeout=1.0):
+            _open_dashboard(port)
+            return
+        stop.wait(0.4)
+
+
 def run_server(config_path: Path) -> int:
     if not config_path.is_file():
         # Fresh manual launch: create defaults and an initial admin.
@@ -400,12 +474,33 @@ def run_server(config_path: Path) -> int:
         config["jwt_secret"] = secrets.token_urlsafe(64)
         write_json_atomic(config_path, config)
 
+    port = int(config.get("port", 8000))
+    interactive = _is_interactive_windows_session()
+    # The scheduled task runs headless. When a user opens the Start Menu
+    # shortcut again, show the dashboard instead of silently exiting.
+    if interactive and _server_is_healthy(port):
+        logger.info("Server is already running; opening the dashboard")
+        _open_dashboard(port)
+        return 0
+
     data_dir = resolve_data_dir(config, config_path)
     data_dir.mkdir(parents=True, exist_ok=True)
     _configure_logging(data_dir)
     instance = SingleInstance()
     if not instance.acquire():
         logger.info("Server is already running; exiting duplicate launch")
+        if interactive:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if _server_is_healthy(port, timeout=1.0):
+                    _open_dashboard(port)
+                    return 0
+                time.sleep(0.4)
+            _show_message(
+                APP_TITLE,
+                "The server is already starting.\n\n"
+                f"Open http://localhost:{port}/ in your browser in a moment.",
+            )
         return 0
     try:
         apply_config_to_env(config, config_path)
@@ -417,16 +512,26 @@ def run_server(config_path: Path) -> int:
         import main as backend_main
 
         host = str(config.get("host", "0.0.0.0"))
-        port = int(config.get("port", 8000))
         logger.info("Starting Siri Samadhi server %s on %s:%s", APP_VERSION, host, port)
-        uvicorn.run(
-            backend_main.app,
-            host=host,
-            port=port,
-            log_level="info",
-            log_config=None,
-            access_log=True,
-        )
+        dashboard_stop = threading.Event()
+        if interactive:
+            threading.Thread(
+                target=_open_dashboard_when_ready,
+                args=(port, dashboard_stop),
+                name="open-dashboard",
+                daemon=True,
+            ).start()
+        try:
+            uvicorn.run(
+                backend_main.app,
+                host=host,
+                port=port,
+                log_level="info",
+                log_config=None,
+                access_log=True,
+            )
+        finally:
+            dashboard_stop.set()
         return 0
     except KeyboardInterrupt:
         return 0
@@ -527,17 +632,31 @@ def main(argv: list[str] | None = None) -> int:
         if args.config
         else server_config_path()
     )
+    interactive_launch = not args.configure
     try:
         if args.params_file:
             _apply_params_file(args)
         if args.configure:
             return configure(args, config_path)
-        return run_server(config_path)
+        code = run_server(config_path)
+        if code != 0 and interactive_launch:
+            _show_message(
+                APP_TITLE,
+                "The server could not start.\n\n"
+                "Check the log file:\n"
+                f"{resolve_data_dir(load_server_config(config_path), config_path) / 'logs' / 'server.log'}",
+                error=True,
+            )
+        return code
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
+        if interactive_launch:
+            _show_message(APP_TITLE, f"Configuration error:\n{exc}", error=True)
         return 2
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if interactive_launch:
+            _show_message(APP_TITLE, f"Error:\n{exc}", error=True)
         return 1
 
 

@@ -7,6 +7,9 @@
   no console). You only need to enter the office server address once if your
   installer did not already save it; if the server is temporarily
   unreachable, the app shows a waiting screen and reconnects automatically.
+  To point the desktop client at a different office server later, click
+  **Change server** at the bottom of the sidebar (or **Change server address**
+  on the sign-in screen).
 - **Browser (optional):** open `http://<office-server>:8000` on the school
   network.
 

@@ -70,6 +70,9 @@ Python executable.
   the app shows a friendly **Connect to your office server** page inside the
   native window. If the server is unreachable, it shows a retry page that
   checks every 5 seconds, with "Try again now" and "Change server address".
+- The office server address can also be changed at any time from the app:
+  **Change server** at the bottom of the sidebar, or **Change server address**
+  on the sign-in screen. Both open the same setup page with a Cancel option.
 - Single-instance mutex prevents two client windows; closing the window exits
   the process cleanly.
 
@@ -108,6 +111,11 @@ Actions:
   folder manually if you want a completely clean machine.
 - Logs rotate (5 MB × 5). No console window is shown; startup errors go to
   `logs\server.log`.
+- Opening **Siri Samadhi Server** from the Start Menu while the server is
+  already running opens the dashboard at `http://localhost:<port>` in the
+  default browser. If the server is not running, the shortcut starts it and
+  opens the dashboard once it is ready. If startup fails, a dialog shows the
+  path to `logs\server.log`.
 
 Silent install examples:
 

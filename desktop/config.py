@@ -166,6 +166,8 @@ def client_app_url(server_url: str) -> str:
     """Return the app entry URL with a cache-busting version marker.
 
     WebView2 keeps a persistent profile between launches and can otherwise
-    reuse an old cached SPA shell after the office server is upgraded.
+    reuse an old cached SPA shell after the office server is upgraded. The
+    ``desktop=1`` marker lets the web UI show the native "Change server"
+    action only inside the desktop client.
     """
-    return f"{normalize_server_url(server_url)}/?v={APP_VERSION}"
+    return f"{normalize_server_url(server_url)}/?v={APP_VERSION}&desktop=1"

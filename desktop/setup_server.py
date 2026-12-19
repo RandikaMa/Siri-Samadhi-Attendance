@@ -143,6 +143,9 @@ def _render_setup(current_url: str = "", error: str = "") -> str:
         f'<div class="alert error">{html.escape(error)}</div>' if error else ""
     )
     value = html.escape(current_url or "http://localhost:8000")
+    cancel_html = (
+        '<a class="secondary" href="/cancel">Cancel</a>' if current_url else ""
+    )
     body = f"""
   <h2>Connect to your office server</h2>
   <p class="lead">
@@ -160,7 +163,10 @@ def _render_setup(current_url: str = "", error: str = "") -> str:
       <code>http://localhost:8000</code>. On office computers, use the address
       shown on the office server (for example <code>http://192.168.1.20:8000</code>).
     </p>
-    <button type="submit">Save and connect</button>
+    <div class="actions">
+      <button type="submit">Save and connect</button>
+      {cancel_html}
+    </div>
   </form>
 """
     return _BASE_HEAD + body + _BASE_FOOT
@@ -284,6 +290,17 @@ class SetupServer:
                 if parsed.path == "/setup":
                     outer.set_state("setup", outer.current_url())
                     self._redirect("/")
+                    return
+                if parsed.path == "/cancel":
+                    url = outer.current_url()
+                    if url:
+                        outer.set_state("retry", url)
+                        if probe_server_health(url):
+                            self._redirect(client_app_url(url))
+                        else:
+                            self._redirect("/")
+                    else:
+                        self._redirect("/")
                     return
                 if parsed.path == "/check":
                     url = outer.current_url()

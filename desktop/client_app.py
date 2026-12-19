@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from desktop.config import (
     APP_TITLE,
@@ -25,6 +26,7 @@ from desktop.config import (
     get_client_server_url,
     is_windows,
     local_app_data_dir,
+    normalize_server_url,
     save_client_config,
 )
 from desktop.setup_server import SetupServer, probe_server_health
@@ -83,6 +85,16 @@ def _configure_logging() -> None:
         logging.basicConfig(level=logging.INFO)
 
 
+def _url_on_server(current_url: str, server_url: str) -> bool:
+    """True when current_url already points at the office server origin."""
+    try:
+        current = urlparse(current_url)
+        server = urlparse(normalize_server_url(server_url))
+    except (TypeError, ValueError):
+        return False
+    return (current.scheme, current.netloc) == (server.scheme, server.netloc)
+
+
 class ClientShell:
     """Coordinates the setup/retry page and the remote office server."""
 
@@ -93,6 +105,22 @@ class ClientShell:
         self._window = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+
+    def begin_server_change(self) -> bool:
+        """Switch the native window to the local office-server setup page."""
+        server_url = get_client_server_url(self.config_path) or ""
+        with self._lock:
+            self._online = False
+        self.setup_server.set_state("setup", server_url)
+        window = self._window
+        if window is None:
+            return False
+        try:
+            window.load_url(self.setup_server.local_url)
+            return True
+        except Exception:
+            logger.exception("Could not open the office server setup page")
+            return False
 
     def initial_state(self) -> tuple[str, str | None]:
         """Return ("online"|"retry"|"setup", server_url)."""
@@ -136,9 +164,14 @@ class ClientShell:
                 self.setup_server.set_state("retry", server_url)
         if window is not None and mode == "online" and not was_online and server_url:
             try:
-                window.load_url(client_app_url(server_url))
+                current_url = window.get_current_url() or ""
             except Exception:
-                logger.exception("Could not load office server URL")
+                current_url = ""
+            if not _url_on_server(current_url, server_url):
+                try:
+                    window.load_url(client_app_url(server_url))
+                except Exception:
+                    logger.exception("Could not load office server URL")
 
     def monitor(self, window) -> None:
         """Watch connectivity and switch between the app and retry page."""
@@ -179,6 +212,16 @@ class ClientShell:
         self.setup_server.stop()
 
 
+class ClientApi:
+    """Small JS bridge exposed to the web UI inside the desktop client."""
+
+    def __init__(self, shell: ClientShell):
+        self._shell = shell
+
+    def change_server(self) -> bool:
+        return self._shell.begin_server_change()
+
+
 def _run_window(shell: ClientShell, mode: str, target_url: str, debug: bool) -> int:
     try:
         import webview
@@ -212,6 +255,7 @@ def _run_window(shell: ClientShell, mode: str, target_url: str, debug: bool) -> 
     start_kwargs: dict = {
         "private_mode": False,
         "storage_path": str(client_storage_dir()),
+        "js_api": ClientApi(shell),
         "func": shell.monitor,
         "args": (window,),
     }

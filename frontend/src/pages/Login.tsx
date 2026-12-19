@@ -9,9 +9,11 @@ import {
   Loader2,
   Eye,
   EyeOff,
+  Server,
 } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { useAuth } from "@/context/auth-context";
+import { changeDesktopServer, useDesktopClient } from "@/lib/desktop";
 
 function Login() {
   const [email, setEmail] = useState<string>("");
@@ -19,8 +21,22 @@ function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
+  const [changingServer, setChangingServer] = useState(false);
+  const isDesktop = useDesktopClient();
 
   const { login } = useAuth();
+
+  async function handleChangeServer() {
+    setChangingServer(true);
+    setError("");
+    const changed = await changeDesktopServer();
+    if (!changed) {
+      setChangingServer(false);
+      setError(
+        "Could not open the server settings. Close and reopen the app and try again."
+      );
+    }
+  }
 
   const handleEmailChange = (e: ChangeEvent<HTMLInputElement>): void => {
     setEmail(e.target.value);
@@ -226,6 +242,22 @@ function Login() {
               <br />
               Contact the administrator if you need an account.
             </p>
+
+            {isDesktop && (
+              <div className="mt-5 border-t border-border pt-4 text-center">
+                <button
+                  type="button"
+                  onClick={handleChangeServer}
+                  disabled={changingServer}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Server className="size-3.5" />
+                  {changingServer
+                    ? "Opening server settings…"
+                    : "Change server address"}
+                </button>
+              </div>
+            )}
           </div>
 
           <p className="mt-6 text-center text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground/70 lg:text-muted-foreground">

@@ -25,7 +25,11 @@ except ImportError:  # unittest discover -s tests
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
+from unittest import mock
+
+from desktop import client_app as desktop_client  # noqa: E402
 from desktop import config as desktop_config  # noqa: E402
+from desktop import server_app  # noqa: E402
 from desktop import setup_server  # noqa: E402
 
 
@@ -42,6 +46,10 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
         self.assertEqual(
             desktop_config.normalize_server_url("http://[::1]:8000/"),
             "http://[::1]:8000",
+        )
+        self.assertEqual(
+            desktop_config.client_app_url("http://office-pc:8000/"),
+            f"http://office-pc:8000/?v={desktop_config.APP_VERSION}&desktop=1",
         )
         for bad in ("", "ftp://server", "http://", "http://host:99999", "http://host/page"):
             with self.assertRaises(ValueError, msg=bad):
@@ -145,6 +153,32 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
             health.shutdown()
             health.server_close()
 
+    def test_change_server_bridge_returns_to_setup(self):
+        with tempfile.TemporaryDirectory() as td:
+            config_path = Path(td) / "config.json"
+            desktop_config.save_client_config("http://127.0.0.1:1", config_path)
+            shell = desktop_client.ClientShell(config_path)
+            shell.setup_server.start()
+            try:
+                class FakeWindow:
+                    def __init__(self):
+                        self.loaded: list[str] = []
+
+                    def load_url(self, url: str):
+                        self.loaded.append(url)
+
+                window = FakeWindow()
+                shell._window = window
+                self.assertTrue(desktop_client.ClientApi(shell).change_server())
+                self.assertEqual(shell.setup_server.get_mode(), "setup")
+                self.assertEqual(window.loaded, [shell.setup_server.local_url])
+                page = urllib.request.urlopen(shell.setup_server.local_url).read().decode()
+                self.assertIn("Connect to your office server", page)
+                self.assertIn("http://127.0.0.1:1", page)
+                self.assertIn("Cancel", page)
+            finally:
+                shell.setup_server.stop()
+
     def test_client_configure_cli(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"
@@ -193,6 +227,43 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
 
 
 class ServerLauncherTests(unittest.TestCase):
+    def test_interactive_relaunch_opens_dashboard(self):
+        class HealthHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def do_GET(self):  # noqa: N802
+                if self.path == "/health":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"ok"}')
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        health = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        thread = threading.Thread(target=health.serve_forever, daemon=True)
+        thread.start()
+        port = health.server_address[1]
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                config_path = Path(td) / "config.json"
+                config_path.write_text(
+                    json.dumps({"port": port, "jwt_secret": "x" * 64}),
+                    encoding="utf-8",
+                )
+                with mock.patch.object(
+                    server_app, "_is_interactive_windows_session", return_value=True
+                ), mock.patch.object(
+                    server_app.webbrowser, "open", return_value=True
+                ) as open_browser:
+                    self.assertEqual(server_app.run_server(config_path), 0)
+                open_browser.assert_called_once_with(f"http://localhost:{port}/")
+        finally:
+            health.shutdown()
+            health.server_close()
+
     def test_configure_launch_and_fresh_default_admin(self):
         with tempfile.TemporaryDirectory(prefix="siri-launcher-") as td:
             root = Path(td)
