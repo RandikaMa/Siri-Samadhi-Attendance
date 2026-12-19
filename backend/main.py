@@ -330,6 +330,11 @@ async def security_headers(request: Request, call_next):
     if not (path.startswith("/docs") or path.startswith("/redoc")):
         content_type = response.headers.get("content-type", "")
         if content_type.startswith("text/html"):
+            # The SPA shell references hashed assets. Never let WebView2 or a
+            # browser keep an old shell after the server is upgraded.
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; script-src 'self'; "

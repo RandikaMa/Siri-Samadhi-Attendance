@@ -73,6 +73,7 @@ function DateInput({
   ...props
 }: DateInputProps) {
   const [open, setOpen] = React.useState(false)
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const [viewYear, setViewYear] = React.useState(
     () => initialViewDate(value).year,
   )
@@ -137,7 +138,7 @@ function DateInput({
   while (cells.length % 7 !== 0) cells.push(null)
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative w-full">
       <Input
         {...props}
         id={props.id}
@@ -148,6 +149,9 @@ function DateInput({
         maxLength={10}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onClick={() => {
+          if (!disabled) setOpen(true)
+        }}
         disabled={disabled}
         className={cn("pr-10", className)}
       />
@@ -168,6 +172,15 @@ function DateInput({
             align="start"
             sideOffset={6}
             collisionPadding={12}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onInteractOutside={(event) => {
+              if (
+                event.target instanceof Node &&
+                containerRef.current?.contains(event.target)
+              ) {
+                event.preventDefault()
+              }
+            }}
             className="z-50 w-[19rem] rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
           >
             <div className="mb-3 flex items-center justify-between gap-1">

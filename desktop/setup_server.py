@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from desktop.config import normalize_server_url, save_client_config
+from desktop.config import client_app_url, normalize_server_url, save_client_config
 
 
 def probe_server_health(server_url: str, timeout: float = 2.5) -> bool:
@@ -288,7 +288,7 @@ class SetupServer:
                 if parsed.path == "/check":
                     url = outer.current_url()
                     if url and probe_server_health(url):
-                        self._redirect(url)
+                        self._redirect(client_app_url(url))
                     else:
                         outer.set_state(
                             "retry",
@@ -335,7 +335,7 @@ class SetupServer:
                     return
                 outer.set_state("retry", normalized)
                 if probe_server_health(normalized):
-                    self._redirect(normalized)
+                    self._redirect(client_app_url(normalized))
                 else:
                     self._send_html(_render_unreachable(normalized))
 

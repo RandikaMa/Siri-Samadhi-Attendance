@@ -19,6 +19,7 @@ from pathlib import Path
 from desktop.config import (
     APP_TITLE,
     APP_VERSION,
+    client_app_url,
     client_config_path,
     client_storage_dir,
     get_client_server_url,
@@ -109,7 +110,11 @@ class ClientShell:
         self.setup_server.start()
         mode, server_url = self.initial_state()
         self._apply_mode(mode, server_url, window=None)
-        target = server_url if mode == "online" and server_url else self.setup_server.local_url
+        target = (
+            client_app_url(server_url)
+            if mode == "online" and server_url
+            else self.setup_server.local_url
+        )
         return mode, target
 
     def _apply_mode(
@@ -131,7 +136,7 @@ class ClientShell:
                 self.setup_server.set_state("retry", server_url)
         if window is not None and mode == "online" and not was_online and server_url:
             try:
-                window.load_url(server_url)
+                window.load_url(client_app_url(server_url))
             except Exception:
                 logger.exception("Could not load office server URL")
 

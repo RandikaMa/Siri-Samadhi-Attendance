@@ -130,8 +130,9 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
                     opener = urllib.request.build_opener(NoRedirect)
                     with self.assertRaises(urllib.error.HTTPError) as redirect:
                         opener.open(healthy)
+                    app_url = desktop_config.client_app_url(target)
                     self.assertEqual(redirect.exception.code, 302)
-                    self.assertEqual(redirect.exception.headers["Location"], target)
+                    self.assertEqual(redirect.exception.headers["Location"], app_url)
                     self.assertEqual(
                         desktop_config.get_client_server_url(config_path), target
                     )
@@ -139,7 +140,7 @@ class DesktopConfigAndSetupTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as check:
                         opener.open(server.local_url + "check")
                     self.assertEqual(check.exception.code, 302)
-                    self.assertEqual(check.exception.headers["Location"], target)
+                    self.assertEqual(check.exception.headers["Location"], app_url)
         finally:
             health.shutdown()
             health.server_close()

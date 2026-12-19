@@ -160,3 +160,12 @@ def get_client_server_url(config_path: Path | None = None) -> str | None:
         return normalize_server_url(value)
     except ValueError:
         return None
+
+
+def client_app_url(server_url: str) -> str:
+    """Return the app entry URL with a cache-busting version marker.
+
+    WebView2 keeps a persistent profile between launches and can otherwise
+    reuse an old cached SPA shell after the office server is upgraded.
+    """
+    return f"{normalize_server_url(server_url)}/?v={APP_VERSION}"
