@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
 import { useAuth } from "@/context/auth-context"
 import {
-  STUDENT_IMPORT_TEMPLATE_URL,
+  downloadStudentImportTemplate,
   importStudents,
   parseApiError,
   type StudentImportResult,
@@ -51,6 +51,7 @@ export function StudentImportDialog({
   const [file, setFile] = useState<File | null>(null)
   const [allowDuplicates, setAllowDuplicates] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false)
   const [error, setError] = useState("")
   const [result, setResult] = useState<StudentImportResult | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -70,6 +71,7 @@ export function StudentImportDialog({
     setFile(null)
     setAllowDuplicates(false)
     setUploading(false)
+    setDownloadingTemplate(false)
     setError("")
     setResult(null)
     if (inputRef.current) inputRef.current.value = ""
@@ -106,6 +108,25 @@ export function StudentImportDialog({
 
     setFile(next)
     setError("")
+  }
+
+  async function handleDownloadTemplate() {
+    if (downloadingTemplate) return
+    setDownloadingTemplate(true)
+    try {
+      await downloadStudentImportTemplate()
+    } catch (err) {
+      toast({
+        title: "Download failed",
+        description: parseApiError(
+          err,
+          "Could not download the CSV template. Please try again.",
+        ).message,
+        variant: "error",
+      })
+    } finally {
+      setDownloadingTemplate(false)
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -206,14 +227,21 @@ export function StudentImportDialog({
               onChange={(event) => handleFileChange(event.target.files)}
             />
 
-            <a
-              href={STUDENT_IMPORT_TEMPLATE_URL}
-              download="students_import_template.csv"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary underline-offset-4 hover:underline"
+            <button
+              type="button"
+              onClick={() => void handleDownloadTemplate()}
+              disabled={downloadingTemplate}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary underline-offset-4 hover:underline disabled:pointer-events-none disabled:opacity-60"
             >
-              <Download className="size-3.5" />
-              Download the CSV template
-            </a>
+              {downloadingTemplate ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Download className="size-3.5" />
+              )}
+              {downloadingTemplate
+                ? "Downloading template…"
+                : "Download the CSV template"}
+            </button>
 
             {isAdmin && (
               <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 transition-colors hover:bg-muted/40">

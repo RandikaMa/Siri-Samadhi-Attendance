@@ -187,6 +187,12 @@ def _run_window(shell: ClientShell, mode: str, target_url: str, debug: bool) -> 
         shell.stop()
         return 1
 
+    # pywebview blocks file downloads unless this setting is enabled. Without
+    # it CSV templates and database backups cannot be saved from the desktop
+    # client window even though the server responds correctly.
+    if hasattr(webview, "settings"):
+        webview.settings["ALLOW_DOWNLOADS"] = True
+
     window = webview.create_window(
         APP_TITLE,
         target_url,

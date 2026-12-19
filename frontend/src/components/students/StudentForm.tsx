@@ -26,6 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { DateInput } from "@/components/ui/date-input"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -47,7 +48,11 @@ import {
   type StudentDuplicateMatch,
   type StudentPayload,
 } from "@/api"
-import { formatDate, todayInputValue } from "@/lib/format"
+import {
+  formatDate,
+  isValidDateInput,
+  todayInputValue,
+} from "@/lib/format"
 
 type StudentFormMode = "create" | "edit"
 
@@ -97,10 +102,14 @@ function validate(values: StudentFormValues): FormErrors {
 
   if (!values.admission_date) {
     errors.admission_date = "Date of admission is required."
+  } else if (!isValidDateInput(values.admission_date)) {
+    errors.admission_date = "Enter a valid date in YYYY-MM-DD format."
   }
 
   if (!values.date_of_birth) {
     errors.date_of_birth = "Date of birth is required."
+  } else if (!isValidDateInput(values.date_of_birth)) {
+    errors.date_of_birth = "Enter a valid date in YYYY-MM-DD format."
   } else if (values.date_of_birth > todayInputValue()) {
     errors.date_of_birth = "Date of birth cannot be in the future."
   }
@@ -288,15 +297,12 @@ export function StudentForm({ mode, student }: StudentFormProps) {
 
             <div className="grid gap-2">
               <Label htmlFor="date_of_birth">Date of birth *</Label>
-              <Input
+              <DateInput
                 id="date_of_birth"
-                type="date"
                 className="h-10"
                 value={values.date_of_birth}
                 max={todayInputValue()}
-                onChange={(event) =>
-                  updateField("date_of_birth", event.target.value)
-                }
+                onChange={(value) => updateField("date_of_birth", value)}
                 aria-invalid={Boolean(errors.date_of_birth)}
                 disabled={busy}
               />
@@ -356,14 +362,11 @@ export function StudentForm({ mode, student }: StudentFormProps) {
 
             <div className="grid gap-2">
               <Label htmlFor="admission_date">Date of admission *</Label>
-              <Input
+              <DateInput
                 id="admission_date"
-                type="date"
                 className="h-10"
                 value={values.admission_date}
-                onChange={(event) =>
-                  updateField("admission_date", event.target.value)
-                }
+                onChange={(value) => updateField("admission_date", value)}
                 aria-invalid={Boolean(errors.admission_date)}
                 disabled={busy}
               />

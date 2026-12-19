@@ -321,8 +321,25 @@ export async function importStudents(file: File, allowDuplicates = false) {
     return data
 }
 
-export const STUDENT_IMPORT_TEMPLATE_URL =
-    `${API_BASE_URL}/api/students/import-template`
+function saveBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    // Give the browser/webview time to start reading the blob before revoking.
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+
+export async function downloadStudentImportTemplate() {
+    const response = await api.get<Blob>('/api/students/import-template', {
+        responseType: 'blob',
+    })
+    saveBlob(response.data, 'students_import_template.csv')
+}
 
 export async function checkStudentDuplicate(
     fullName: string,
@@ -472,14 +489,7 @@ export async function downloadBackup(filename: string) {
         `/api/system/backups/${encodeURIComponent(filename)}`,
         { responseType: 'blob' },
     )
-    const url = URL.createObjectURL(response.data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
+    saveBlob(response.data, filename)
 }
 
 
