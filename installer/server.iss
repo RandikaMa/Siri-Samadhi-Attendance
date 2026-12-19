@@ -47,12 +47,12 @@ Name: "{group}\Server data folder"; Filename: "{commonappdata}\SiriSamadhi\serve
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "--configure --config ""{commonappdata}\SiriSamadhi\server\config.json"" --params-file ""{tmp}\siri-server-params.json"""; Flags: runhidden waituntilterminated; StatusMsg: "Preparing the database and administrator account..."
 Filename: "{sys}\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action install -ExePath ""{app}\{#AppExeName}"" -Port {code:GetPort}"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring automatic startup..."
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Siri Samadhi Server"""; Flags: runhidden ignoreerrors
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Siri Samadhi Server"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Siri Samadhi Server"" dir=in action=allow protocol=TCP localport={code:GetPort}"; Flags: runhidden waituntilterminated; StatusMsg: "Allowing office computers on the local network..."
 
 [UninstallRun]
 Filename: "{sys}\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\service.ps1"" -Action uninstall -ExePath ""{app}\{#AppExeName}"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveServerService"
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Siri Samadhi Server"""; Flags: runhidden ignoreerrors; RunOnceId: "RemoveFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Siri Samadhi Server"""; Flags: runhidden; RunOnceId: "RemoveFirewallRule"
 
 [Code]
 var
@@ -131,15 +131,18 @@ begin
   for I := 1 to Length(Value) do
   begin
     Ch := Value[I];
-    case Ch of
-      '\': Result := Result + '\\';
-      '"': Result := Result + '\"';
-      #10: Result := Result + '\n';
-      #13: Result := Result + '\r';
-      #9: Result := Result + '\t';
+    if Ch = '\' then
+      Result := Result + '\\'
+    else if Ch = '"' then
+      Result := Result + '\"'
+    else if Ch = Chr(10) then
+      Result := Result + '\n'
+    else if Ch = Chr(13) then
+      Result := Result + '\r'
+    else if Ch = Chr(9) then
+      Result := Result + '\t'
     else
       Result := Result + Ch;
-    end;
   end;
 end;
 
@@ -148,6 +151,13 @@ begin
   Result := '  "' + Key + '": "' + JsonEscape(Value) + '"';
   if not Last then
     Result := Result + ',';
+end;
+
+procedure AddJsonLine(var Lines: TArrayOfString; var Count: Integer; const Line: String);
+begin
+  SetArrayLength(Lines, Count + 1);
+  Lines[Count] := Line;
+  Count := Count + 1;
 end;
 
 procedure InitializeWizard;
@@ -309,27 +319,29 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Json: String;
+  Lines: TArrayOfString;
+  Count: Integer;
 begin
   if CurStep = ssInstall then
   begin
     ParamsFile := ExpandConstant('{tmp}\siri-server-params.json');
-    Json := '{' + #13#10;
-    Json := Json + JsonStringLine('role', GetRole(''), False) + #13#10;
-    Json := Json + JsonStringLine('host', '0.0.0.0', False) + #13#10;
-    Json := Json + '  "port": ' + GetPort('') + ',' + #13#10;
+    Count := 0;
+    AddJsonLine(Lines, Count, '{');
+    AddJsonLine(Lines, Count, JsonStringLine('role', GetRole(''), False));
+    AddJsonLine(Lines, Count, JsonStringLine('host', '0.0.0.0', False));
+    AddJsonLine(Lines, Count, '  "port": ' + GetPort('') + ',');
     if (not IsCentral) and (Trim(SyncPage.Values[0]) <> '') then
     begin
-      Json := Json + JsonStringLine('central_url', GetCentralUrl(''), False) + #13#10;
-      Json := Json + JsonStringLine('site_id', GetSiteId(''), False) + #13#10;
-      Json := Json + JsonStringLine('site_token', GetSiteToken(''), False) + #13#10;
-      Json := Json + '  "sync_enabled": true,' + #13#10;
-      Json := Json + '  "lease_size": ' + GetLeaseSize('') + ',' + #13#10;
+      AddJsonLine(Lines, Count, JsonStringLine('central_url', GetCentralUrl(''), False));
+      AddJsonLine(Lines, Count, JsonStringLine('site_id', GetSiteId(''), False));
+      AddJsonLine(Lines, Count, JsonStringLine('site_token', GetSiteToken(''), False));
+      AddJsonLine(Lines, Count, '  "sync_enabled": true,');
+      AddJsonLine(Lines, Count, '  "lease_size": ' + GetLeaseSize('') + ',');
     end;
-    Json := Json + JsonStringLine('admin_email', GetAdminEmail(''), False) + #13#10;
-    Json := Json + JsonStringLine('admin_password', GetAdminPassword(''), True) + #13#10;
-    Json := Json + '}' + #13#10;
-    if not SaveStringToFile(ParamsFile, Json, False) then
+    AddJsonLine(Lines, Count, JsonStringLine('admin_email', GetAdminEmail(''), False));
+    AddJsonLine(Lines, Count, JsonStringLine('admin_password', GetAdminPassword(''), True));
+    AddJsonLine(Lines, Count, '}');
+    if not SaveStringsToUTF8File(ParamsFile, Lines, False) then
       MsgBox('Could not write the temporary server settings file.', mbError, MB_OK);
   end;
 end;

@@ -52,7 +52,7 @@ Filename: "{app}\{#AppExeName}"; Parameters: "--configure --server-url ""{code:G
 Filename: "{app}\{#AppExeName}"; Description: "Launch Siri Samadhi Dhamma School"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#AppExeName} /F"; Flags: runhidden ignoreerrors; RunOnceId: "StopClient"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#AppExeName} /F"; Flags: runhidden; RunOnceId: "StopClient"
 
 [Code]
 var
