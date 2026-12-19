@@ -9,6 +9,8 @@ and reported.
 
 import csv
 import io
+import logging
+import time
 import zipfile
 from collections import Counter
 from datetime import date, datetime
@@ -17,7 +19,7 @@ from typing import Any
 from openpyxl import load_workbook
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from models import Student, utcnow
@@ -32,6 +34,8 @@ from sync_service import record_change
 MAX_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_ROWS = 1000
 MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # guard against zip bombs
+
+logger = logging.getLogger("attendance.students.import")
 
 REQUIRED_COLUMNS = ("full_name", "admission_date", "date_of_birth")
 OPTIONAL_COLUMNS = (
@@ -291,6 +295,7 @@ def import_students(
         existing = _existing_duplicates(db, [student for _, student in validated])
     except SQLAlchemyError as exc:
         db.rollback()
+        logger.exception("Student import failed while checking for duplicates")
         raise ImportFileError(
             "The import failed while checking for duplicates. No records were imported. Please try again."
         ) from exc
@@ -323,50 +328,73 @@ def import_students(
         seen_in_batch.add(batch_key)
 
     imported: list[dict[str, Any]] = []
-    try:
-        year_counts = Counter(
-            student.admission_date.year for _, student in accepted
-        )
-        next_suffix_by_year: dict[int, int] = {}
-        for year in sorted(year_counts):
-            next_suffix_by_year[year] = reserve_admission_numbers(
-                db, year, year_counts[year]
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        imported = []
+        try:
+            year_counts = Counter(
+                student.admission_date.year for _, student in accepted
             )
+            next_suffix_by_year: dict[int, int] = {}
+            for year in sorted(year_counts):
+                next_suffix_by_year[year] = reserve_admission_numbers(
+                    db, year, year_counts[year]
+                )
 
-        for row_number, student in accepted:
-            year = student.admission_date.year
-            suffix = next_suffix_by_year[year]
-            next_suffix_by_year[year] = suffix + 1
-            admission_number = f"{year}{suffix:03d}"
-            now = utcnow()
+            for row_number, student in accepted:
+                year = student.admission_date.year
+                suffix = next_suffix_by_year[year]
+                next_suffix_by_year[year] = suffix + 1
+                admission_number = f"{year}{suffix:03d}"
+                now = utcnow()
 
-            db_student = Student(
-                admission_number=admission_number,
-                normalized_name=normalize_name(student.full_name),
-                created_at=now,
-                updated_at=now,
-                **student.model_dump(exclude={"confirm_duplicate"}),
-            )
-            db.add(db_student)
-            record_change(db, "student", db_student, "create", is_new=True)
-            imported.append(
-                {
-                    "row": row_number,
-                    "admission_number": admission_number,
-                    "full_name": student.full_name,
-                }
-            )
+                db_student = Student(
+                    admission_number=admission_number,
+                    normalized_name=normalize_name(student.full_name),
+                    created_at=now,
+                    updated_at=now,
+                    **student.model_dump(exclude={"confirm_duplicate"}),
+                )
+                db.add(db_student)
+                record_change(db, "student", db_student, "create", is_new=True)
+                imported.append(
+                    {
+                        "row": row_number,
+                        "admission_number": admission_number,
+                        "full_name": student.full_name,
+                    }
+                )
 
-        db.flush()
-        db.commit()
-    except AdmissionNumberUnavailable:
-        db.rollback()
-        raise
-    except SQLAlchemyError as exc:
-        db.rollback()
-        raise ImportFileError(
-            "The import failed while saving. No records were imported. Please try again."
-        ) from exc
+            db.flush()
+            db.commit()
+            break
+        except AdmissionNumberUnavailable:
+            db.rollback()
+            raise
+        except OperationalError as exc:
+            db.rollback()
+            message = str(exc).lower()
+            if (
+                attempt < max_attempts
+                and ("locked" in message or "busy" in message)
+            ):
+                logger.warning(
+                    "Student import database was busy (attempt %s/%s); retrying",
+                    attempt,
+                    max_attempts,
+                )
+                time.sleep(0.5 * attempt)
+                continue
+            logger.exception("Student import failed while saving")
+            raise ImportFileError(
+                "The import failed while saving. No records were imported. Please try again."
+            ) from exc
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.exception("Student import failed while saving")
+            raise ImportFileError(
+                "The import failed while saving. No records were imported. Please try again."
+            ) from exc
 
     return {
         "imported": len(imported),

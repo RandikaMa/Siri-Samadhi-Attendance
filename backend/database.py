@@ -1,8 +1,9 @@
 import os
+import uuid
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, event
-from sqlalchemy.engine import make_url
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 load_dotenv()
@@ -81,14 +82,62 @@ def sqlite_database_path() -> str | None:
     return database
 
 
+def _sqlite_table_columns(connection, table: str) -> set[str]:
+    rows = connection.execute(text(f"PRAGMA table_info({table})")).fetchall()
+    return {str(row[1]) for row in rows}
+
+
+def upgrade_sqlite_schema(bind: Engine) -> None:
+    """Bring an existing SQLite database up to the current model schema.
+
+    Fresh SQLite installs are created from the current SQLAlchemy metadata.
+    Older SQLite files (for example an office database created before the
+    offline-sync release) are missing the ``sync_id``/``version`` columns on
+    ``users`` and ``students``. ``create_all`` does not alter existing tables,
+    so add and backfill those columns here. MySQL/MariaDB schemas continue to
+    be managed exclusively by Alembic.
+    """
+    with bind.begin() as connection:
+        for table in ("users", "students"):
+            columns = _sqlite_table_columns(connection, table)
+            if not columns:
+                continue
+            if "sync_id" not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN sync_id VARCHAR(36)"
+                )
+            if "version" not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
+                )
+            missing_ids = connection.execute(
+                text(
+                    f"SELECT id FROM {table} "
+                    "WHERE sync_id IS NULL OR sync_id = ''"
+                )
+            ).fetchall()
+            for (row_id,) in missing_ids:
+                connection.execute(
+                    text(
+                        f"UPDATE {table} SET sync_id = :sync_id WHERE id = :id"
+                    ),
+                    {"sync_id": str(uuid.uuid4()), "id": row_id},
+                )
+            connection.exec_driver_sql(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ix_{table}_sync_id "
+                f"ON {table} (sync_id)"
+            )
+
+
 def init_database() -> None:
-    """Create all tables for a fresh SQLite installation.
+    """Create or upgrade the schema for a local SQLite installation.
 
     MySQL/MariaDB schemas continue to be managed exclusively by Alembic; for
-    fresh SQLite installs there is no legacy schema to migrate, so creating
-    the current model metadata is the safe baseline.
+    SQLite installations we create missing tables and upgrade legacy columns
+    that ``create_all`` cannot add on its own.
     """
     if IS_SQLITE:
         import models  # noqa: F401  (register tables on Base.metadata)
 
+        upgrade_sqlite_schema(engine)
         Base.metadata.create_all(bind=engine)

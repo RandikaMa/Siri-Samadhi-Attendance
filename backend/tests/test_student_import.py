@@ -1,12 +1,30 @@
 """Unit tests for CSV/XLSX import parsing and validation."""
 
+import csv
+import io
+import os
+import tempfile
 import unittest
 from datetime import date, datetime
+from pathlib import Path
+from unittest import mock
 
+os.environ.setdefault(
+    "JWT_SECRET", "test-secret-that-is-at-least-32-characters-long"
+)
+os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from database import Base, upgrade_sqlite_schema
+from models import AdmissionSequence, Student, SyncChange
 from student_import import (
     ImportFileError,
     _normalize_header,
     _parse_date,
+    import_students,
     parse_upload,
     validate_row,
 )
@@ -117,6 +135,138 @@ class ValidateRowTests(unittest.TestCase):
 
         self.assertIsNone(student)
         self.assertIn("admission_date", error or "")
+
+
+def csv_content(rows: list[tuple[str, str, str]]) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["full_name", "admission_date", "date_of_birth"])
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8")
+
+
+class ImportSaveTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
+        self.env_patch = mock.patch.dict(
+            os.environ,
+            {"APP_ROLE": "office", "SYNC_ENABLED": "false"},
+            clear=False,
+        )
+        self.env_patch.start()
+
+    def tearDown(self):
+        self.env_patch.stop()
+        self.engine.dispose()
+
+    def test_import_saves_students_and_outbox_entries(self):
+        db = self.Session()
+        try:
+            result = import_students(
+                db,
+                "students.csv",
+                csv_content(
+                    [
+                        ("Nimal Perera", "2013-08-01", "2012-05-10"),
+                        ("Kamala Silva", "2013-08-01", "2012-06-11"),
+                    ]
+                ),
+            )
+            self.assertEqual(result["imported"], 2)
+            self.assertEqual(result["failed"], 0)
+            students = db.scalars(
+                select(Student).order_by(Student.admission_number)
+            ).all()
+            self.assertEqual(
+                [student.admission_number for student in students],
+                ["2013001", "2013002"],
+            )
+            changes = db.scalars(select(SyncChange)).all()
+            self.assertEqual(len(changes), 2)
+            self.assertTrue(all(change.status == "pending" for change in changes))
+        finally:
+            db.close()
+
+    def test_import_repairs_stale_admission_sequence(self):
+        db = self.Session()
+        try:
+            db.add(
+                Student(
+                    admission_number="2013005",
+                    normalized_name="old student",
+                    full_name="Old Student",
+                    date_of_birth=date(2012, 1, 1),
+                    admission_date=date(2013, 1, 1),
+                )
+            )
+            db.add(AdmissionSequence(year=2013, last_number=1))
+            db.commit()
+
+            result = import_students(
+                db,
+                "students.csv",
+                csv_content(
+                    [("New Student", "2013-08-01", "2012-05-10")]
+                ),
+            )
+            self.assertEqual(result["imported"], 1)
+            self.assertEqual(
+                result["rows"][0]["admission_number"], "2013006"
+            )
+        finally:
+            db.close()
+
+    def test_upgrade_legacy_sqlite_schema_adds_sync_columns(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine = create_engine(
+                f"sqlite:///{Path(td) / 'legacy.db'}",
+                connect_args={"check_same_thread": False},
+            )
+            try:
+                with engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        "CREATE TABLE users ("
+                        "id INTEGER PRIMARY KEY, email VARCHAR(256) NOT NULL)"
+                    )
+                    connection.exec_driver_sql(
+                        "CREATE TABLE students ("
+                        "id INTEGER PRIMARY KEY, full_name VARCHAR(255) NOT NULL)"
+                    )
+                    connection.exec_driver_sql(
+                        "INSERT INTO users (id, email) "
+                        "VALUES (1, 'admin@example.com')"
+                    )
+                    connection.exec_driver_sql(
+                        "INSERT INTO students (id, full_name) "
+                        "VALUES (1, 'Old Student')"
+                    )
+
+                upgrade_sqlite_schema(engine)
+                upgrade_sqlite_schema(engine)  # idempotent
+
+                with engine.connect() as connection:
+                    for table in ("users", "students"):
+                        columns = {
+                            row[1]
+                            for row in connection.exec_driver_sql(
+                                f"PRAGMA table_info({table})"
+                            ).fetchall()
+                        }
+                        self.assertIn("sync_id", columns)
+                        self.assertIn("version", columns)
+                        row = connection.exec_driver_sql(
+                            f"SELECT sync_id, version FROM {table} WHERE id = 1"
+                        ).one()
+                        self.assertTrue(row[0])
+                        self.assertEqual(row[1], 0)
+            finally:
+                engine.dispose()
 
 
 if __name__ == "__main__":

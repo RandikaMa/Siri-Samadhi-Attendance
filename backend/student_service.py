@@ -113,8 +113,12 @@ def _locked_sequence(db: Session, year: int) -> AdmissionSequence:
         db.add(sequence)
         db.flush()
 
-    if sequence.last_number == 0:
-        sequence.last_number = _maximum_existing_suffix(db, year)
+    # Always reconcile the counter with the highest number already stored.
+    # This repairs legacy databases and restores/imports where the sequence
+    # row is missing, stale or behind data created by another code path.
+    existing_max = _maximum_existing_suffix(db, year)
+    if (sequence.last_number or 0) < existing_max:
+        sequence.last_number = existing_max
 
     return sequence
 

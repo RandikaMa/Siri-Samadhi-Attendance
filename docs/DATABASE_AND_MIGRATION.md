@@ -70,12 +70,13 @@ New fresh office installations default to SQLite and are created by
 - On startup `init_database()` calls SQLAlchemy `Base.metadata.create_all`.
 - Pragmas: `foreign_keys=ON`, `busy_timeout=30000`, `journal_mode=WAL`,
   `synchronous=NORMAL`; every transaction starts with `BEGIN IMMEDIATE`.
-- **Upgrades:** this release is the 1.1.0 SQLite baseline. Future changes to
-  SQLite table definitions will need an explicit migration path before
-  release; the current package does not alter existing SQLite columns on
-  startup. Always create a backup from **System & Sync** before installing a
-  newer server version, and keep the `%PROGRAMDATA%\SiriSamadhi` data folder
-  (the installer does not delete it).
+- **Upgrades:** on startup `init_database()` creates missing tables and adds
+  missing `sync_id`/`version` columns (with UUID backfill and unique index) to
+  existing SQLite `users`/`students` tables. Other future changes to SQLite
+  table definitions will still need an explicit migration path before release.
+  Always create a backup from **System & Sync** before installing a newer
+  server version, and keep the `%PROGRAMDATA%\SiriSamadhi` data folder (the
+  installer does not delete it).
 
 ## Backup storage
 
