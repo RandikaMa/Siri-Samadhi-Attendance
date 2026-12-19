@@ -1,0 +1,4 @@
+# Python dependencies for running the desktop launchers from source.
+# The Windows build (installer/build_windows.ps1) also installs PyInstaller.
+-r ../backend/requirements.txt
+pywebview>=5.3,<7

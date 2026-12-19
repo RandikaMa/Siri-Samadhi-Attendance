@@ -1,0 +1,496 @@
+"""Tests for the non-GUI parts of the desktop client/server launchers.
+
+These run on Linux/CI as well; the pywebview window and Windows installers
+themselves can only be exercised on Windows.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+try:
+    from tests.e2e_utils import ApiClient, clean_env, free_port, wait_until
+except ImportError:  # unittest discover -s tests
+    from e2e_utils import ApiClient, clean_env, free_port, wait_until
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT))
+
+from desktop import config as desktop_config  # noqa: E402
+from desktop import setup_server  # noqa: E402
+
+
+class DesktopConfigAndSetupTests(unittest.TestCase):
+    def test_url_normalization_and_config_roundtrip(self):
+        self.assertEqual(
+            desktop_config.normalize_server_url("192.168.1.20:8000/"),
+            "http://192.168.1.20:8000",
+        )
+        self.assertEqual(
+            desktop_config.normalize_server_url(" https://school.example "),
+            "https://school.example",
+        )
+        self.assertEqual(
+            desktop_config.normalize_server_url("http://[::1]:8000/"),
+            "http://[::1]:8000",
+        )
+        for bad in ("", "ftp://server", "http://", "http://host:99999", "http://host/page"):
+            with self.assertRaises(ValueError, msg=bad):
+                desktop_config.normalize_server_url(bad)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "nested" / "config.json"
+            self.assertIsNone(desktop_config.get_client_server_url(path))
+            saved = desktop_config.save_client_config("school-office:8000/", path)
+            self.assertEqual(saved["server_url"], "http://school-office:8000")
+            self.assertEqual(
+                desktop_config.get_client_server_url(path),
+                "http://school-office:8000",
+            )
+            # Corrupt config is treated as not configured, not a crash.
+            path.write_text("{not json", encoding="utf-8")
+            self.assertIsNone(desktop_config.get_client_server_url(path))
+
+    def test_setup_and_retry_pages(self):
+        class HealthHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def do_GET(self):  # noqa: N802
+                if self.path == "/health":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"ok"}')
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        health = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        health_thread = threading.Thread(target=health.serve_forever, daemon=True)
+        health_thread.start()
+        target = f"http://127.0.0.1:{health.server_address[1]}"
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                config_path = Path(td) / "config.json"
+                with setup_server.SetupServer(config_path) as server:
+                    page = urllib.request.urlopen(server.local_url).read().decode()
+                    self.assertIn("Connect to your office server", page)
+                    self.assertIn("192.168.1.20:8000", page)
+
+                    # Invalid URL is rejected without saving anything.
+                    bad = urllib.request.Request(
+                        server.local_url + "save",
+                        data=urllib.parse.urlencode({"server_url": "ftp://bad"}).encode(),
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(bad)
+                    self.assertEqual(ctx.exception.code, 400)
+                    self.assertFalse(config_path.exists())
+
+                    # Unreachable server: address is saved, retry page shown.
+                    unreachable = urllib.request.Request(
+                        server.local_url + "save",
+                        data=urllib.parse.urlencode(
+                            {"server_url": "http://127.0.0.1:1"}
+                        ).encode(),
+                        method="POST",
+                    )
+                    body = urllib.request.urlopen(unreachable).read().decode()
+                    self.assertIn("Server address saved", body)
+                    self.assertEqual(
+                        desktop_config.get_client_server_url(config_path),
+                        "http://127.0.0.1:1",
+                    )
+                    server.set_state("retry", "http://127.0.0.1:1")
+                    retry_page = urllib.request.urlopen(server.local_url).read().decode()
+                    self.assertIn("Waiting for the office server", retry_page)
+                    self.assertIn("Change server address", retry_page)
+
+                    # Healthy server redirects to the app.
+                    class NoRedirect(urllib.request.HTTPRedirectHandler):
+                        def redirect_request(self, *args, **kwargs):
+                            return None
+
+                    healthy = urllib.request.Request(
+                        server.local_url + "save",
+                        data=urllib.parse.urlencode({"server_url": target}).encode(),
+                        method="POST",
+                    )
+                    opener = urllib.request.build_opener(NoRedirect)
+                    with self.assertRaises(urllib.error.HTTPError) as redirect:
+                        opener.open(healthy)
+                    self.assertEqual(redirect.exception.code, 302)
+                    self.assertEqual(redirect.exception.headers["Location"], target)
+                    self.assertEqual(
+                        desktop_config.get_client_server_url(config_path), target
+                    )
+                    # /check also redirects once the server is healthy.
+                    with self.assertRaises(urllib.error.HTTPError) as check:
+                        opener.open(server.local_url + "check")
+                    self.assertEqual(check.exception.code, 302)
+                    self.assertEqual(check.exception.headers["Location"], target)
+        finally:
+            health.shutdown()
+            health.server_close()
+
+    def test_client_configure_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            env = clean_env(PYTHONPATH=str(ROOT))
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.client_app",
+                    "--config",
+                    str(cfg_path),
+                    "--configure",
+                    "--server-url",
+                    "office-pc:8000",
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(cfg_path.read_text())["server_url"],
+                "http://office-pc:8000",
+            )
+            bad = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.client_app",
+                    "--config",
+                    str(cfg_path),
+                    "--configure",
+                    "--server-url",
+                    "ftp://nope",
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertTrue(bad.stderr.strip())
+
+
+class ServerLauncherTests(unittest.TestCase):
+    def test_configure_launch_and_fresh_default_admin(self):
+        with tempfile.TemporaryDirectory(prefix="siri-launcher-") as td:
+            root = Path(td)
+            config_path = root / "server" / "config.json"
+            port = free_port()
+            env = clean_env(PYTHONPATH=str(ROOT))
+            params_path = root / "params.json"
+            # Simulate the UTF-8 BOM written by the Windows installer.
+            params_path.write_text(
+                "\ufeff"
+                + json.dumps(
+                    {
+                        "role": "office",
+                        "port": port,
+                        "admin_email": "admin@example.com",
+                        "admin_password": "password123",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            configure = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--configure",
+                    "--config",
+                    str(config_path),
+                    "--params-file",
+                    str(params_path),
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(configure.returncode, 0, configure.stderr)
+            self.assertFalse(params_path.exists())
+            saved = json.loads(config_path.read_text())
+            self.assertEqual(saved["role"], "office")
+            self.assertEqual(saved["port"], port)
+            self.assertGreaterEqual(len(saved["jwt_secret"]), 32)
+            data_dir = config_path.parent / "data"
+            self.assertTrue((data_dir / "siri_samadhi.db").is_file())
+            self.assertTrue((data_dir / "backups").is_dir())
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                base = f"http://127.0.0.1:{port}"
+                wait_until(
+                    lambda: _health_ok(base + "/health"),
+                    timeout=30,
+                    message="server launcher health",
+                )
+                api = ApiClient(base)
+                api.login("admin@example.com", "password123")
+                status = api.status()
+                self.assertEqual(status["mode"], "standalone")
+                self.assertEqual(status["version"], "1.1.0")
+                # Packaged server serves the built frontend on the same origin.
+                root_status, root_body, root_headers = api.request(
+                    "GET", "/", raw=True
+                )
+                if root_status == 200:
+                    self.assertIn(b"<div id=\"root\">", root_body)
+                    csp = next(
+                        (
+                            value
+                            for key, value in root_headers.items()
+                            if key.lower() == "content-security-policy"
+                        ),
+                        "",
+                    )
+                    self.assertIn("default-src", csp)
+                log_text = (data_dir / "logs" / "server.log").read_text()
+                self.assertNotIn(saved["jwt_secret"], log_text)
+                self.assertIn("Starting Siri Samadhi server", log_text)
+                # A second launch exits instead of fighting for the port.
+                second = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "desktop.server_app",
+                        "--config",
+                        str(config_path),
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertIn(second.returncode, (0, 1))
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+            # Fresh manual run without --configure creates a default admin and
+            # writes initial-login.txt rather than leaving the server unusable.
+            fresh_root = root / "fresh"
+            fresh_config = fresh_root / "config.json"
+            fresh_port = free_port()
+            fresh_env = clean_env(PYTHONPATH=str(ROOT))
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--config",
+                    str(fresh_config),
+                ],
+                cwd=ROOT,
+                env=fresh_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                base = f"http://127.0.0.1:{fresh_port}"
+                # The default port is 8000; configure a random port by writing
+                # config first is not possible here, so this check uses port 8000
+                # only when free. Skip the HTTP portion otherwise.
+                startup_file = fresh_root / "data" / "initial-login.txt"
+                if fresh_port == 8000:
+                    wait_until(
+                        lambda: _health_ok(base + "/health"),
+                        timeout=30,
+                        message="fresh server health",
+                    )
+                    text = startup_file.read_text()
+                    match = re.search(r"Email:\s+(\S+)", text)
+                    password = re.search(r"Password:\s+(\S+)", text).group(1)
+                    self.assertEqual(match.group(1), "admin@school.local")
+                    api = ApiClient(base)
+                    api.login("admin@school.local", password)
+                    self.assertEqual(api.status()["mode"], "standalone")
+                else:
+                    wait_until(startup_file.is_file, timeout=30, message="initial login file")
+                    self.assertIn("admin@school.local", startup_file.read_text())
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+
+class ServerReconfigureTests(unittest.TestCase):
+    def test_reconfigure_preserves_secret_admin_and_data(self):
+        """Simulates installing a newer server over an existing installation."""
+        with tempfile.TemporaryDirectory(prefix="siri-upgrade-") as td:
+            root = Path(td)
+            config_path = root / "server" / "config.json"
+            port = free_port()
+            env = clean_env(PYTHONPATH=str(ROOT))
+            base = f"http://127.0.0.1:{port}"
+
+            configure = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--configure",
+                    "--config",
+                    str(config_path),
+                    "--role",
+                    "office",
+                    "--port",
+                    str(port),
+                    "--admin-email",
+                    "admin@example.com",
+                    "--admin-password",
+                    "password123",
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(configure.returncode, 0, configure.stderr)
+            first = json.loads(config_path.read_text())
+            secret = first["jwt_secret"]
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                wait_until(lambda: _health_ok(base + "/health"), timeout=30)
+                api = ApiClient(base)
+                api.login("admin@example.com", "password123")
+                student = api.create_student(
+                    "Upgrade Survivor", "2012-06-06", "2026-01-10"
+                )
+                self.assertTrue(student["admission_number"].startswith("2026"))
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+            # Re-run configure like a newer installer would: existing data,
+            # JWT secret and administrator must be preserved even though the
+            # installer supplies the admin fields again.
+            reconfigure = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--configure",
+                    "--config",
+                    str(config_path),
+                    "--role",
+                    "office",
+                    "--port",
+                    str(port),
+                    "--lease-size",
+                    "250",
+                    "--admin-email",
+                    "admin@example.com",
+                    "--admin-password",
+                    "different-password-456",
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(reconfigure.returncode, 0, reconfigure.stderr)
+            second = json.loads(config_path.read_text())
+            self.assertEqual(second["jwt_secret"], secret)
+            self.assertEqual(second["sync"]["lease_size"], 250)
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "desktop.server_app",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                wait_until(lambda: _health_ok(base + "/health"), timeout=30)
+                api = ApiClient(base)
+                # Original password still works; existing account untouched.
+                api.login("admin@example.com", "password123")
+                found = api.find_student("Upgrade Survivor")
+                self.assertIsNotNone(found)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+
+def _health_ok(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=1) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,3 +1,9 @@
+# Python caches and Windows build output
+__pycache__/
+*.py[cod]
+/build/
+/dist/
+
 # Vite build cache
 .vite/
 

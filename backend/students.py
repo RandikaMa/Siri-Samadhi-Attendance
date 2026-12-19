@@ -6,7 +6,7 @@ from datetime import date
 from math import ceil
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import extract, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -26,11 +26,13 @@ from schemas import (
 from security import get_current_user
 from student_service import (
     DUPLICATE_MESSAGE,
+    AdmissionNumberUnavailable,
     escape_like,
     find_duplicates,
     generate_admission_number,
     normalize_name,
 )
+from sync_service import record_change, serialize_entity
 from student_import import (
     ImportFileError,
     MAX_FILE_BYTES,
@@ -117,6 +119,11 @@ async def import_students_endpoint(
         except ImportFileError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except AdmissionNumberUnavailable as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
             ) from exc
         return result
@@ -319,7 +326,7 @@ def list_students(
         .limit(page_size)
     ).all()
 
-    year_expression = func.year(Student.admission_date)
+    year_expression = extract("year", Student.admission_date)
     admission_years = [
         int(year)
         for year in db.scalars(
@@ -362,15 +369,26 @@ def create_student(
     if duplicates and not data.confirm_duplicate:
         raise _duplicate_error(duplicates)
 
-    admission_number = generate_admission_number(db, data.admission_date)
+    try:
+        admission_number = generate_admission_number(db, data.admission_date)
+    except AdmissionNumberUnavailable as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
+    now = utcnow()
     student = Student(
         admission_number=admission_number,
         normalized_name=normalize_name(data.full_name),
+        created_at=now,
+        updated_at=now,
         **data.model_dump(exclude={"confirm_duplicate"}),
     )
 
     db.add(student)
+    record_change(db, "student", student, "create", is_new=True)
     _commit(db)
     db.refresh(student)
 
@@ -395,6 +413,7 @@ def update_student(
     _require_admin_confirm_duplicate(data.confirm_duplicate, current_user)
 
     student = _get_active_student(db, student_id)
+    previous = serialize_entity("student", student)
 
     duplicates = find_duplicates(
         db,
@@ -413,6 +432,7 @@ def update_student(
 
     student.normalized_name = normalize_name(data.full_name)
     student.updated_at = utcnow()
+    record_change(db, "student", student, "update", previous=previous)
 
     _commit(db)
     db.refresh(student)
@@ -436,8 +456,10 @@ def delete_student(
         )
 
     student = _get_active_student(db, student_id)
+    previous = serialize_entity("student", student)
     student.deleted_at = utcnow()
     student.updated_at = utcnow()
+    record_change(db, "student", student, "delete", previous=previous)
 
     _commit(db)
 

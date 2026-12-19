@@ -1,7 +1,14 @@
 import axios from 'axios'
 
+// Production builds served by the local office/central server use relative
+// URLs (same-origin cookies, no hardcoded localhost). Development keeps the
+// localhost fallback when VITE_API_URL is not set.
+export const API_BASE_URL =
+    import.meta.env.VITE_API_URL ??
+    (import.meta.env.DEV ? 'http://localhost:8000' : '')
+
 const api = axios.create({
-    baseURL: import.meta.env.VITE_API_URL ?? 'http://localhost:8000',
+    baseURL: API_BASE_URL,
     // Browser sends the httpOnly auth cookie set by /login.
     withCredentials: true,
     timeout: 20000,
@@ -315,7 +322,7 @@ export async function importStudents(file: File, allowDuplicates = false) {
 }
 
 export const STUDENT_IMPORT_TEMPLATE_URL =
-    `${import.meta.env.VITE_API_URL ?? 'http://localhost:8000'}/api/students/import-template`
+    `${API_BASE_URL}/api/students/import-template`
 
 export async function checkStudentDuplicate(
     fullName: string,
@@ -331,6 +338,181 @@ export async function checkStudentDuplicate(
                 exclude_id: excludeId,
             },
         },
+    )
+    return data
+}
+
+// ---------------------------------------------------------------------------
+// System status, synchronization, conflicts and backups
+// ---------------------------------------------------------------------------
+
+export type SystemMode = 'office' | 'central' | 'standalone'
+
+export type SyncState =
+    | 'disabled'
+    | 'not_configured'
+    | 'starting'
+    | 'syncing'
+    | 'synchronized'
+    | 'offline'
+    | 'failed'
+
+export type SystemSyncStatus = {
+    enabled: boolean
+    configured: boolean
+    state: SyncState
+    last_result: string
+    last_success_at: string | null
+    last_attempt_at: string | null
+    last_error: string | null
+    pending_changes: number
+    failed_changes: number
+    open_conflicts: number
+}
+
+export type SystemBackupStatus = {
+    enabled: boolean
+    last_backup_at: string | null
+    last_backup_file: string | null
+    last_error: string | null
+    count: number
+}
+
+export type SystemStatus = {
+    version: string
+    server_time: string
+    mode: SystemMode
+    sync: SystemSyncStatus
+    backup: SystemBackupStatus
+}
+
+export type SyncConflictPayload = Record<string, unknown>
+
+export type SyncConflict = {
+    id: number
+    entity_type: string
+    entity_sync_id: string
+    status: 'open' | 'resolved'
+    local_operation: string
+    local_changed_fields: string[]
+    local_payload: SyncConflictPayload
+    base_version: number
+    remote_operation: string
+    remote_changed_fields: string[]
+    remote_payload: SyncConflictPayload
+    remote_version: number
+    resolution: string | null
+    resolved_by: string | null
+    created_at: string | null
+    resolved_at: string | null
+}
+
+export type BackupItem = {
+    name: string
+    size_bytes: number
+    created_at: string | null
+    type: 'sqlite' | 'mysql' | string
+}
+
+export type BackupListResponse = {
+    items: BackupItem[]
+    last_backup_at: string | null
+    last_error: string | null
+}
+
+export async function getSystemStatus(signal?: AbortSignal) {
+    const { data } = await api.get<SystemStatus>('/api/system/status', { signal })
+    return data
+}
+
+export async function runSyncNow() {
+    const { data } = await api.post<{ status: string }>('/api/system/sync/run')
+    return data
+}
+
+export async function listSyncConflicts(signal?: AbortSignal) {
+    const { data } = await api.get<{ items: SyncConflict[] }>('/api/system/conflicts', {
+        signal,
+    })
+    return data.items
+}
+
+export async function resolveSyncConflict(
+    conflictId: number,
+    resolution: 'local' | 'remote',
+) {
+    const { data } = await api.post<SyncConflict>(
+        `/api/system/conflicts/${conflictId}/resolve`,
+        { resolution },
+    )
+    return data
+}
+
+export async function listBackups(signal?: AbortSignal) {
+    const { data } = await api.get<BackupListResponse>('/api/system/backups', {
+        signal,
+    })
+    return data
+}
+
+export async function createBackup() {
+    const { data } = await api.post<BackupItem>('/api/system/backups')
+    return data
+}
+
+export async function restoreBackup(filename: string) {
+    const { data } = await api.post<BackupItem>(
+        `/api/system/backups/${encodeURIComponent(filename)}/restore`,
+    )
+    return data
+}
+
+export async function downloadBackup(filename: string) {
+    const response = await api.get<Blob>(
+        `/api/system/backups/${encodeURIComponent(filename)}`,
+        { responseType: 'blob' },
+    )
+    const url = URL.createObjectURL(response.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+}
+
+
+export type SyncSite = {
+    site_id: string
+    name: string
+    is_active: boolean
+    created_at: string | null
+    last_seen_at: string | null
+    last_push_at: string | null
+    last_pull_at: string | null
+}
+
+export type CreatedSyncSite = SyncSite & { token: string }
+
+export async function listSyncSites(signal?: AbortSignal) {
+    const { data } = await api.get<{ items: SyncSite[] }>('/api/system/sites', {
+        signal,
+    })
+    return data.items
+}
+
+export async function createSyncSite(siteId: string, name: string) {
+    const { data } = await api.post<CreatedSyncSite>('/api/system/sites', {
+        site_id: siteId,
+        name,
+    })
+    return data
+}
+
+export async function setSyncSiteActive(siteId: string, active: boolean) {
+    const { data } = await api.post<SyncSite>(
+        `/api/system/sites/${encodeURIComponent(siteId)}/${active ? 'enable' : 'disable'}`,
     )
     return data
 }

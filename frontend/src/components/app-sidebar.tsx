@@ -12,12 +12,15 @@ import {
 } from "@/components/ui/sidebar"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useAuth } from "@/context/auth-context"
+import { useSystemStatus } from "@/hooks/use-system-status"
+import { getSyncPresentation, TONE_DOT_CLASS } from "@/lib/system-status"
 import {
   LayoutDashboard,
   ClipboardList,
   GraduationCap,
   Settings,
   LogOut,
+  Activity,
   LifeBuoy,
   ShieldCheck,
 } from "lucide-react"
@@ -26,6 +29,7 @@ const navItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/attendance", label: "Attendance", icon: ClipboardList },
   { href: "/students", label: "Students", icon: GraduationCap },
+  { href: "/system", label: "System & Sync", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const
 
@@ -45,6 +49,18 @@ export function AppSidebar() {
   const navigate = useNavigate()
   const location = useLocation()
   const activePath = location.pathname
+  const {
+    status: systemStatus,
+    error: systemError,
+    loading: systemLoading,
+  } = useSystemStatus(20000)
+  const syncInfo = systemError && !systemStatus
+    ? {
+        label: "Local server unreachable",
+        detail: systemError,
+        tone: "danger" as const,
+      }
+    : getSyncPresentation(systemStatus)
 
   function isActive(href: string) {
     return activePath === href || activePath.startsWith(`${href}/`)
@@ -146,6 +162,37 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="border-t border-white/10 px-4 py-4">
+        <button
+          type="button"
+          onClick={() => navigate("/system")}
+          title={syncInfo.detail}
+          className={cn(
+            "mb-3 flex w-full items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-left text-xs transition-colors hover:border-[#c9a227]/40 hover:bg-[#c9a227]/10",
+            isActive("/system") && "border-[#c9a227]/50 bg-[#c9a227]/10"
+          )}
+        >
+          <span
+            className={cn(
+              "relative flex size-2 shrink-0 rounded-full",
+              TONE_DOT_CLASS[syncInfo.tone],
+              !systemLoading &&
+                (syncInfo.tone === "success" || syncInfo.tone === "info") &&
+                "shadow-[0_0_0_3px_rgba(52,211,153,0.12)]"
+            )}
+            aria-hidden
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-semibold text-white/85">
+              {systemLoading && !systemStatus ? "Checking system…" : syncInfo.label}
+            </span>
+            {systemStatus && systemStatus.sync.pending_changes > 0 && (
+              <span className="block truncate text-[10px] text-white/45">
+                {systemStatus.sync.pending_changes} change
+                {systemStatus.sync.pending_changes === 1 ? "" : "s"} waiting
+              </span>
+            )}
+          </span>
+        </button>
         <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#e3c15c] to-[#a8842a] text-xs font-bold text-[#0e2438]">

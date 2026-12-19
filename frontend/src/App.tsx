@@ -14,6 +14,7 @@ const StudentCreate = lazy(() => import("./pages/students/StudentCreate"));
 const StudentDetails = lazy(() => import("./pages/students/StudentDetails"));
 const StudentEdit = lazy(() => import("./pages/students/StudentEdit"));
 const StudentsList = lazy(() => import("./pages/students/StudentsList"));
+const SystemStatus = lazy(() => import("./pages/SystemStatus"));
 
 function RouteFallback() {
   return (
@@ -45,6 +46,7 @@ function App() {
                 <Route path="/students/:id" element={<StudentDetails />} />
                 <Route path="/students/:id/edit" element={<StudentEdit />} />
                 <Route path="/attendance" element={<ComingSoon />} />
+                <Route path="/system" element={<SystemStatus />} />
                 <Route path="/settings" element={<ComingSoon />} />
                 <Route path="/help" element={<ComingSoon />} />
               </Route>

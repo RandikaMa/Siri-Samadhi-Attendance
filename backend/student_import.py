@@ -20,9 +20,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from models import Student
+from models import Student, utcnow
 from schemas import StudentCreate
-from student_service import normalize_name, reserve_admission_numbers
+from student_service import (
+    AdmissionNumberUnavailable,
+    normalize_name,
+    reserve_admission_numbers,
+)
+from sync_service import record_change
 
 MAX_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_ROWS = 1000
@@ -333,13 +338,17 @@ def import_students(
             suffix = next_suffix_by_year[year]
             next_suffix_by_year[year] = suffix + 1
             admission_number = f"{year}{suffix:03d}"
+            now = utcnow()
 
             db_student = Student(
                 admission_number=admission_number,
                 normalized_name=normalize_name(student.full_name),
+                created_at=now,
+                updated_at=now,
                 **student.model_dump(exclude={"confirm_duplicate"}),
             )
             db.add(db_student)
+            record_change(db, "student", db_student, "create", is_new=True)
             imported.append(
                 {
                     "row": row_number,
@@ -350,6 +359,9 @@ def import_students(
 
         db.flush()
         db.commit()
+    except AdmissionNumberUnavailable:
+        db.rollback()
+        raise
     except SQLAlchemyError as exc:
         db.rollback()
         raise ImportFileError(

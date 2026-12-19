@@ -3,18 +3,22 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from database import get_db
+from backup_service import BackupWorker
+from database import IS_SQLITE, engine, get_db, init_database, sessionLocal
 from models import User
 from schemas import (
     LoginRequest,
@@ -34,6 +38,11 @@ from security import (
     verify_password,
 )
 from students import router as students_router
+from sync_api import router as sync_router
+from sync_config import env_bool, get_sync_settings
+from sync_engine import SyncWorker
+from sync_service import record_change
+from system_api import router as system_router
 
 
 load_dotenv()
@@ -168,13 +177,64 @@ def _origin_allowed(request: Request, origin: str) -> bool:
     return bool(parsed.netloc and host and parsed.netloc.lower() == host.lower())
 
 
+def _resolve_frontend_dist() -> Path | None:
+    configured = os.getenv("FRONTEND_DIST")
+    candidates: list[Path] = []
+    if configured:
+        candidates.append(Path(configured))
+    candidates.append(Path(__file__).resolve().parent.parent / "frontend" / "dist")
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+FRONTEND_DIST = _resolve_frontend_dist()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Automatic database initialisation for fresh SQLite office installations.
+    if IS_SQLITE:
+        init_database()
+
+    sync_worker: SyncWorker | None = None
+    settings = get_sync_settings()
+    if settings.is_office and settings.enabled and settings.configured:
+        sync_worker = SyncWorker(sessionLocal, settings)
+        sync_worker.start()
+    app.state.sync_worker = sync_worker
+
+    backup_worker: BackupWorker | None = None
+    database_file = engine.url.database
+    if (
+        env_bool("BACKUP_ENABLED", True)
+        and database_file
+        and database_file != ":memory:"
+    ):
+        backup_worker = BackupWorker(engine, sessionLocal)
+        backup_worker.start()
+    app.state.backup_worker = backup_worker
+
+    try:
+        yield
+    finally:
+        if sync_worker is not None:
+            sync_worker.stop()
+            sync_worker.join(timeout=5)
+        if backup_worker is not None:
+            backup_worker.stop()
+            backup_worker.join(timeout=5)
+
+
 app = FastAPI(
     title="Attendance System",
     description="Simple attendance",
-    version="1.0.0",
+    version="1.1.0",
     docs_url="/docs" if ENABLE_API_DOCS else None,
     redoc_url="/redoc" if ENABLE_API_DOCS else None,
     openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
+    lifespan=lifespan,
 )
 
 
@@ -268,10 +328,20 @@ async def security_headers(request: Request, call_next):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     path = request.url.path
     if not (path.startswith("/docs") or path.startswith("/redoc")):
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'none'; frame-ancestors 'none'",
-        )
+        content_type = response.headers.get("content-type", "")
+        if content_type.startswith("text/html"):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                "font-src 'self' data:; connect-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            )
+        else:
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
+            )
     if path in AUTH_PATHS:
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
@@ -279,10 +349,21 @@ async def security_headers(request: Request, call_next):
 
 
 app.include_router(students_router)
+app.include_router(sync_router)
+app.include_router(system_router)
+
+if FRONTEND_DIST is not None and (FRONTEND_DIST / "assets").is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(FRONTEND_DIST / "assets")),
+        name="frontend-assets",
+    )
 
 
 @app.get("/")
 def home():
+    if FRONTEND_DIST is not None:
+        return FileResponse(FRONTEND_DIST / "index.html")
     return {"message": "Welcome to attendance"}
 
 
@@ -334,8 +415,11 @@ def register(
             email=data.email,
             hashed_password=hash_password(data.password),
             role=role,
+            is_active=True,
+            token_version=0,
         )
         db.add(user)
+        record_change(db, "user", user, "create", is_new=True)
         try:
             db.commit()
         except IntegrityError:
@@ -446,3 +530,36 @@ def logout(
 @app.get("/me", response_model=UserResponse)
 def me(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+_RESERVED_SPA_PATHS = {
+    "api",
+    "health",
+    "login",
+    "logout",
+    "me",
+    "register",
+    "docs",
+    "redoc",
+    "openapi.json",
+}
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    """Serve the built React app for client-side routes, never API paths."""
+    if full_path in _RESERVED_SPA_PATHS or full_path.startswith("api/"):
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND, content={"detail": "Not Found"}
+        )
+    if FRONTEND_DIST is not None:
+        dist_root = FRONTEND_DIST.resolve()
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        if candidate.is_file() and (
+            candidate == dist_root or dist_root in candidate.parents
+        ):
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST / "index.html")
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND, content={"detail": "Not Found"}
+    )
