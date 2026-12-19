@@ -37,6 +37,41 @@ MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # guard against zip bombs
 
 logger = logging.getLogger("attendance.students.import")
 
+_SAVE_ERROR_MESSAGE = (
+    "The import failed while saving. No records were imported. Please try again. "
+    "If this continues, ask an administrator to check the server log."
+)
+_READONLY_ERROR_MESSAGE = (
+    "The server database is read-only, so the import could not be saved. "
+    "No records were imported. Restart the Siri Samadhi Server (or ask an "
+    "administrator to check permissions for the server data folder) and try again."
+)
+_BUSY_ERROR_MESSAGE = (
+    "The server database is busy right now, so the import could not be saved. "
+    "No records were imported. Please wait a moment and try again."
+)
+_DISK_FULL_ERROR_MESSAGE = (
+    "The server has run out of disk space, so the import could not be saved. "
+    "No records were imported. Free some space on the server and try again."
+)
+
+
+def _operational_error_message(exc: OperationalError) -> str:
+    """Turn common SQLite/MySQL operational failures into actionable text."""
+    message = str(exc).lower()
+    if (
+        "readonly" in message
+        or "read-only" in message
+        or "permission denied" in message
+    ):
+        return _READONLY_ERROR_MESSAGE
+    if "locked" in message or "busy" in message:
+        return _BUSY_ERROR_MESSAGE
+    if "full" in message or "no space" in message:
+        return _DISK_FULL_ERROR_MESSAGE
+    return _SAVE_ERROR_MESSAGE
+
+
 REQUIRED_COLUMNS = ("full_name", "admission_date", "date_of_birth")
 OPTIONAL_COLUMNS = (
     "address",
@@ -386,15 +421,11 @@ def import_students(
                 time.sleep(0.5 * attempt)
                 continue
             logger.exception("Student import failed while saving")
-            raise ImportFileError(
-                "The import failed while saving. No records were imported. Please try again."
-            ) from exc
+            raise ImportFileError(_operational_error_message(exc)) from exc
         except SQLAlchemyError as exc:
             db.rollback()
             logger.exception("Student import failed while saving")
-            raise ImportFileError(
-                "The import failed while saving. No records were imported. Please try again."
-            ) from exc
+            raise ImportFileError(_SAVE_ERROR_MESSAGE) from exc
 
     return {
         "imported": len(imported),

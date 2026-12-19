@@ -118,6 +118,12 @@ Actions:
   dashboard once it is ready. If the task cannot be started by a standard
   user, Windows prompts for administrator permission (UAC). If startup fails,
   a dialog shows the path to `logs\server.log`.
+- On startup (and during installer `--configure`), the server clears Windows
+  read-only attributes and repairs write permissions for `SYSTEM` and
+  `Administrators` on the config/data folders and SQLite files. This prevents
+  writes (such as CSV imports) from failing with `attempt to write a readonly
+  database` after an upgrade, restore, or permission change. The server
+  launcher also detects a read-only database before starting and repairs it.
 
 Silent install examples:
 
@@ -172,8 +178,10 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\SiriSamadhiServer\ser
 3. Run the newer client installer on each office PC.
 4. Verify version and sync status on **System & Sync**.
 
-For this release (1.1.0), SQLite schema creation is a fresh baseline; review
-release notes for any future SQLite schema migrations before upgrading.
+On startup `init_database()` also upgrades older SQLite databases by creating
+missing tables and adding/backfilling the `sync_id` and `version` columns on
+existing `users`/`students` tables. Future changes to SQLite table definitions
+still need an explicit migration path before release.
 
 ## Linux verification of non-GUI pieces
 

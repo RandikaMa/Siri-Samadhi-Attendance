@@ -14,12 +14,33 @@ function Stop-ServerProcess {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
+function Repair-ServerDataPermissions {
+    $dataRoot = Join-Path $env:ProgramData "SiriSamadhi\server"
+    if (-not (Test-Path -LiteralPath $dataRoot)) {
+        return
+    }
+    try {
+        Get-ChildItem -LiteralPath $dataRoot -Recurse -File -Force -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                if ($_.IsReadOnly) {
+                    $_.IsReadOnly = $false
+                }
+            }
+    } catch {}
+    foreach ($sid in @("*S-1-5-18", "*S-1-5-32-544")) {
+        try {
+            & icacls.exe $dataRoot /grant "${sid}:(OI)(CI)F" /T /C | Out-Null
+        } catch {}
+    }
+}
+
 switch ($Action) {
     "install" {
         try {
             Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         } catch {}
         Stop-ServerProcess
+        Repair-ServerDataPermissions
 
         $workDir = Split-Path -Parent $ExePath
         $taskAction = New-ScheduledTaskAction -Execute $ExePath -WorkingDirectory $workDir

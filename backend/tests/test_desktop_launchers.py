@@ -5,7 +5,9 @@ themselves can only be exercised on Windows.
 """
 
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -385,6 +387,88 @@ class ServerLauncherTests(unittest.TestCase):
                     server_app.run_server(config_path)
             self.assertIn("Administrator permission", str(ctx.exception))
 
+    def test_readonly_database_file_is_detected_and_repaired(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            config_path = root / "server" / "config.json"
+            data_dir = config_path.parent / "data"
+            data_dir.mkdir(parents=True)
+            database_path = data_dir / "siri_samadhi.db"
+            database_path.write_bytes(b"sqlite")
+            config = {
+                "port": 8123,
+                "jwt_secret": "x" * 64,
+                "database_url": f"sqlite:///{database_path.as_posix()}",
+            }
+            database_path.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
+            try:
+                if os.access(database_path, os.W_OK):
+                    self.skipTest("current user can write read-only files")
+                self.assertFalse(
+                    server_app._can_run_server(config_path, config, False)
+                )
+                data_dir_path, paths = server_app._server_data_paths(
+                    config_path, config
+                )
+                self.assertEqual(data_dir_path, data_dir)
+                self.assertIn(database_path, paths)
+                self.assertIn(
+                    Path(str(database_path) + "-wal"), paths
+                )
+                self.assertTrue(
+                    server_app._repair_server_permissions(
+                        config_path, config, False
+                    )
+                )
+                self.assertTrue(server_app._file_writable(database_path))
+                self.assertTrue(
+                    server_app._can_run_server(config_path, config, False)
+                )
+            finally:
+                try:
+                    database_path.chmod(stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+
+    def test_windows_permission_repair_grants_system_and_administrators(self):
+        with tempfile.TemporaryDirectory() as td:
+            config_path = Path(td) / "config.json"
+            (Path(td) / "data").mkdir()
+            config = {"port": 8123, "jwt_secret": "x" * 64}
+            calls: list[list[str]] = []
+
+            def fake_run(args, **kwargs):
+                calls.append(list(args))
+
+                class Result:
+                    returncode = 0
+
+                return Result()
+
+            with mock.patch.object(
+                server_app, "is_windows", return_value=True
+            ), mock.patch.object(
+                server_app.subprocess, "run", side_effect=fake_run
+            ), mock.patch.object(
+                server_app, "_can_run_server", side_effect=[False, True]
+            ):
+                self.assertTrue(
+                    server_app._repair_server_permissions(
+                        config_path, config, False
+                    )
+                )
+            self.assertEqual(len(calls), 4)
+            for args in calls:
+                self.assertEqual(args[0], "icacls.exe")
+                self.assertTrue(
+                    any("(OI)(CI)F" in arg for arg in args), args
+                )
+                self.assertIn("/T", args)
+            sids = {args[3] for args in calls}
+            self.assertEqual(
+                sids, {"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"}
+            )
+
     def test_configure_launch_and_fresh_default_admin(self):
         with tempfile.TemporaryDirectory(prefix="siri-launcher-") as td:
             root = Path(td)
@@ -429,8 +513,12 @@ class ServerLauncherTests(unittest.TestCase):
             self.assertEqual(saved["port"], port)
             self.assertGreaterEqual(len(saved["jwt_secret"]), 32)
             data_dir = config_path.parent / "data"
-            self.assertTrue((data_dir / "siri_samadhi.db").is_file())
+            database_file = data_dir / "siri_samadhi.db"
+            self.assertTrue(database_file.is_file())
             self.assertTrue((data_dir / "backups").is_dir())
+            # Simulate a database that lost write permission after install;
+            # the launcher must repair it before serving writes.
+            database_file.chmod(stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
 
             proc = subprocess.Popen(
                 [
@@ -457,6 +545,12 @@ class ServerLauncherTests(unittest.TestCase):
                 status = api.status()
                 self.assertEqual(status["mode"], "standalone")
                 self.assertEqual(status["version"], "1.1.0")
+                created = api.create_student(
+                    "Readonly Repair Test", "2012-05-10", "2026-01-10"
+                )
+                self.assertTrue(
+                    created["admission_number"].startswith("2026")
+                )
                 # Packaged server serves the built frontend on the same origin.
                 root_status, root_body, root_headers = api.request(
                     "GET", "/", raw=True

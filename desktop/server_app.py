@@ -15,6 +15,7 @@ import os
 import secrets
 import json
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from desktop.config import (
     APP_TITLE,
@@ -383,6 +384,16 @@ def configure(args, config_path: Path) -> int:
     if args.admin_password and len(args.admin_password) < 8:
         raise ValueError("The administrator password must be at least 8 characters.")
 
+    _clear_readonly_server_files(config_path, config)
+    if is_windows():
+        # The installer runs elevated as an administrator, but the server
+        # itself runs under the SYSTEM scheduled task. Make sure both SYSTEM
+        # and administrators can write the config and data folders before
+        # creating/opening the SQLite database.
+        data_dir = resolve_data_dir(config, config_path)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        _grant_server_permissions([config_path.parent, data_dir])
     write_json_atomic(config_path, config)
     apply_config_to_env(config, config_path)
     ensure_database_and_admin(
@@ -550,12 +561,153 @@ def _directory_writable(path: Path) -> bool:
         return False
 
 
+def _file_writable(path: Path) -> bool:
+    if not path.exists():
+        return True
+    try:
+        with path.open("r+b"):
+            return True
+    except OSError:
+        return False
+
+
+def _sqlite_database_file(
+    config: dict[str, Any], config_path: Path
+) -> Path | None:
+    raw = str(config.get("database_url") or "").strip()
+    if not raw:
+        return resolve_data_dir(config, config_path) / "siri_samadhi.db"
+    if not raw.lower().startswith("sqlite") or ":///" not in raw:
+        return None
+    path_part = raw.split(":///", 1)[1].split("?", 1)[0]
+    if not path_part or path_part == ":memory:":
+        return None
+    return Path(unquote(path_part))
+
+
+def _server_data_paths(
+    config_path: Path, config: dict[str, Any]
+) -> tuple[Path, list[Path]]:
+    data_dir = resolve_data_dir(config, config_path)
+    paths = [config_path, data_dir / "logs" / "server.log"]
+    database_file = _sqlite_database_file(config, config_path)
+    if database_file is not None:
+        paths.extend(
+            [
+                database_file,
+                Path(str(database_file) + "-wal"),
+                Path(str(database_file) + "-shm"),
+            ]
+        )
+    return data_dir, paths
+
+
+def _make_path_writable(path: Path) -> None:
+    try:
+        if not path.exists():
+            return
+        if is_windows():
+            # Clear the Windows read-only attribute; SQLite otherwise opens
+            # the database read-only and fails on the first write.
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        else:
+            mode = path.stat().st_mode
+            if not mode & stat.S_IWUSR:
+                os.chmod(path, mode | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+def _clear_readonly_server_files(
+    config_path: Path, config: dict[str, Any]
+) -> None:
+    _, paths = _server_data_paths(config_path, config)
+    for path in paths:
+        _make_path_writable(path)
+
+
 def _can_run_server(
     config_path: Path, config: dict[str, Any], needs_config_write: bool
 ) -> bool:
     if needs_config_write and not _directory_writable(config_path.parent):
         return False
-    return _directory_writable(resolve_data_dir(config, config_path))
+    data_dir, paths = _server_data_paths(config_path, config)
+    if not _directory_writable(data_dir):
+        return False
+    backups_dir = data_dir / "backups"
+    if backups_dir.exists() and not _directory_writable(backups_dir):
+        return False
+    if not _directory_writable(data_dir / "logs"):
+        return False
+    for path in paths:
+        if path.exists() and not _file_writable(path):
+            return False
+    return True
+
+
+def _grant_server_permissions(roots: list[Path]) -> bool:
+    """Grant SYSTEM and Administrators full control over server data.
+
+    Used by the elevated launcher and the SYSTEM scheduled task to repair
+    permissions on an existing ProgramData folder after an upgrade or a
+    manual copy/restore that lost inherited write access.
+    """
+    if not is_windows():
+        return False
+    changed = False
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for root in roots:
+        if not root.exists():
+            continue
+        for sid in ("*S-1-5-18", "*S-1-5-32-544"):
+            try:
+                result = subprocess.run(
+                    [
+                        "icacls.exe",
+                        str(root),
+                        "/grant",
+                        f"{sid}:(OI)(CI)F",
+                        "/T",
+                        "/C",
+                    ],
+                    capture_output=True,
+                    timeout=60,
+                    creationflags=creationflags,
+                    check=False,
+                )
+                if result.returncode == 0:
+                    changed = True
+            except Exception:
+                logger.exception("Could not repair permissions for %s", root)
+    return changed
+
+
+def _repair_server_permissions(
+    config_path: Path, config: dict[str, Any], needs_config_write: bool
+) -> bool:
+    _clear_readonly_server_files(config_path, config)
+    if _can_run_server(config_path, config, needs_config_write):
+        return True
+    if is_windows():
+        data_dir = resolve_data_dir(config, config_path)
+        roots: list[Path] = []
+        for candidate in (config_path.parent, data_dir):
+            if candidate not in roots:
+                roots.append(candidate)
+        _grant_server_permissions(roots)
+        _clear_readonly_server_files(config_path, config)
+    return _can_run_server(config_path, config, needs_config_write)
+
+
+def _permission_error_message(config_path: Path, config: dict[str, Any]) -> str:
+    data_dir = resolve_data_dir(config, config_path)
+    return (
+        "Administrator permission is required to write the server data folder:\n"
+        f"{data_dir}\n\n"
+        "Start the 'SiriSamadhiServer' task in Windows Task Scheduler "
+        "(it runs as SYSTEM), or right-click 'Siri Samadhi Server' and "
+        "choose 'Run as administrator'."
+    )
 
 
 def run_server(config_path: Path) -> int:
@@ -585,19 +737,30 @@ def run_server(config_path: Path) -> int:
             return 0
 
     needs_config_write = (not config_exists) or (not config.get("jwt_secret"))
+    writable = _can_run_server(config_path, config, needs_config_write)
+    if not writable:
+        # A read-only attribute can be cleared without elevation.
+        _clear_readonly_server_files(config_path, config)
+        writable = _can_run_server(config_path, config, needs_config_write)
     if (
         interactive
         and is_windows()
-        and not _can_run_server(config_path, config, needs_config_write)
+        and not writable
         and not _is_admin()
     ):
         if _relaunch_elevated(config_path):
             return 0
-        raise RuntimeError(
-            "Administrator permission is required to start the office server.\n\n"
-            "Start the 'SiriSamadhiServer' task in Windows Task Scheduler, or "
-            "right-click 'Siri Samadhi Server' and choose 'Run as administrator'."
+        raise RuntimeError(_permission_error_message(config_path, config))
+    if not writable and is_windows():
+        writable = _repair_server_permissions(
+            config_path, config, needs_config_write
         )
+    if not writable:
+        message = _permission_error_message(config_path, config)
+        if interactive:
+            raise RuntimeError(message)
+        logger.error(message)
+        return 1
 
     if not config_exists:
         write_json_atomic(config_path, config)

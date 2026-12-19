@@ -3,6 +3,7 @@
 import csv
 import io
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -15,9 +16,11 @@ os.environ.setdefault(
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import student_import
 from database import Base, upgrade_sqlite_schema
 from models import AdmissionSequence, Student, SyncChange
 from student_import import (
@@ -190,6 +193,36 @@ class ImportSaveTests(unittest.TestCase):
             changes = db.scalars(select(SyncChange)).all()
             self.assertEqual(len(changes), 2)
             self.assertTrue(all(change.status == "pending" for change in changes))
+        finally:
+            db.close()
+
+    def test_readonly_database_reports_actionable_error_and_logs_cause(self):
+        db = self.Session()
+        try:
+            readonly = OperationalError(
+                "INSERT INTO admission_sequences (year, last_number) VALUES (?, ?)",
+                (2012, 0),
+                sqlite3.OperationalError("attempt to write a readonly database"),
+            )
+            with mock.patch.object(
+                student_import,
+                "reserve_admission_numbers",
+                side_effect=readonly,
+            ):
+                with self.assertLogs(
+                    "attendance.students.import", level="ERROR"
+                ) as logs:
+                    with self.assertRaises(ImportFileError) as ctx:
+                        import_students(
+                            db,
+                            "students.csv",
+                            csv_content(
+                                [("Nimal Perera", "2013-08-01", "2012-05-10")]
+                            ),
+                        )
+            self.assertIn("read-only", str(ctx.exception))
+            self.assertIn("readonly database", "\n".join(logs.output).lower())
+            self.assertEqual(db.scalars(select(Student)).all(), [])
         finally:
             db.close()
 
